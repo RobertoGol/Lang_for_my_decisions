@@ -164,10 +164,15 @@ void CodeGen::scan_features(const Stmt* root) {
                 forbid_fs("строка (литерал и переменная string) — своя куча "
                           "в CtOs появится отдельно", e->span);
         }
-        if (e->kind == Expr::ListLit && freestanding_) {
-            forbid_fs("список-литерал (list<T>) — своя куча в CtOs появится "
-                      "отдельно", e->span);
+        // G-1: литералы без явного типа тоже требуют заголовки в прелюдии.
+        if (e->kind == Expr::ListLit || e->kind == Expr::Comprehension) {
+            need_vector_ = true;
+            if (freestanding_ && e->kind == Expr::ListLit) {
+                forbid_fs("список-литерал (list<T>) — своя куча в CtOs появится "
+                          "отдельно", e->span);
+            }
         }
+        if (e->kind == Expr::MapLit) need_map_ = true;
         if (e->kind == Expr::MapLit && freestanding_) {
             forbid_fs("словарь-литерал (map<K, V>) — своя куча в CtOs появится "
                       "отдельно", e->span);
@@ -183,13 +188,18 @@ void CodeGen::scan_features(const Stmt* root) {
                 if (!base.empty())
                     callee_path = base + "." + e->kids[0]->field;
             }
-            if (callee_path == "print" || callee_path == "console.print")
+            if (callee_path == "print" || callee_path == "console.print") {
                 need_print_ = true;
+                // G-1: прелюдия print строит std::string — заголовок нужен
+                // всегда, даже если в программе нет ни одного литерала.
+                need_string_ = true;
+            }
             else if (callee_path == "len")
                 need_len_ = true;
             else if (callee_path == "console.read_input" ||
                      callee_path == "console.read_line") {
                 need_read_ = true;
+                need_string_ = true; // read_line возвращает std::string
                 if (freestanding_)
                     forbid_fs("чтение ввода (console.read_*) — без libc; "
                               "сделаем после своей кучи", e->span);
