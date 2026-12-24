@@ -341,7 +341,7 @@ app_entry {
     if (-not [string]::IsNullOrEmpty($TestFilter) -and ($script:PASS + $script:FAIL) -eq 0) {
         Write-Host "::error title=harness-filter::по фильтру '$TestFilter' ни одного теста не нашлось"
         exit 2
-    }"
+    }
     if ($script:FAIL -eq 0) { exit 0 } else { exit 1 }
 }
 finally {
