@@ -9,3 +9,7 @@ compiler.core
 
 # Сборка примеров (kinic build -o examples\*.exe)
 examples/*.exe
+
+# Файловые пробы stdlib пишут рядом с собой
+probe_data.txt
+demo_data.txt
