@@ -1,0 +1,7 @@
+app_entry {
+    print(1);
+}
+
+app_entry {
+    print(2);
+}

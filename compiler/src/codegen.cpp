@@ -71,12 +71,12 @@ std::string dotted_path(const Expr* e) {
 }
 
 
-// F-7.1: список ключевых слов C++20. Имя KINII, совпадающее с ключевым
-// словом C++, в C++ недопустимо — cpp_name() добавляет префикс kn__.
-// Сейчас префикс получают только ключевые слова (не-keyword имена —
- // тождество, поэтому проводка по подмножеству сайтов безопасна);
-// равномерный манглинг ВСЕХ имён (защита от коллизии kn__class) — G-7.
-bool is_cpp_keyword(const std::string& n) {
+// F-7.1/G-7: имена KINII в C++ экранируются равномерным префиксом kn__
+// (cpp_name). Список ключевых слов C++20 сохранён справочно: исходный
+// замысел F-7 был префиксить только ключи, но равномерный вариант также
+// закрывает коллизию «class» vs «kn__class» и не зависит от версии C++.
+// Диагностики пользователю префикс не видит: в сообщениях — исходные имена.
+[[maybe_unused]] bool is_cpp_keyword(const std::string& n) {
     static const std::unordered_set<std::string> kws = {
         "alignas","alignof","and","and_eq","asm","auto","bitand","bitor",
         "bool","break","case","catch","char","char8_t","char16_t","char32_t",
@@ -95,7 +95,7 @@ bool is_cpp_keyword(const std::string& n) {
 }
 
 std::string cpp_name(const std::string& n) {
-    return is_cpp_keyword(n) ? ("kn__" + n) : n;
+    return "kn__" + n;
 }
 
 } // namespace
@@ -111,6 +111,12 @@ void CodeGen::error_unsupported(const char* code, const std::string& what, const
 
 void CodeGen::out_indent() {
     for (int i = 0; i < ind_; ++i) os_ << "    ";
+}
+
+void CodeGen::trace_line(const Span& sp) {
+    // G-10: над сгенерированным блоком — откуда он взялся в исходном KINII.
+    const std::string& path = dg_.file_path(sp.file);
+    line("// " + path + ":" + std::to_string(sp.begin.line) + " (KINII)");
 }
 
 void CodeGen::line(const std::string& text) {
@@ -526,7 +532,8 @@ std::string CodeGen::type_str(const TypeExpr* t) {
                     .emit();
                 return "void";
             }
-            return builtin_type(t->name);
+            return builtin_type(t->name) == t->name ? cpp_name(t->name)
+                                                    : builtin_type(t->name);
         case TypeExpr::Cell:
             return type_str(t->elem.get()); // модификатор cell на выход не влияет
         case TypeExpr::List:
@@ -588,7 +595,14 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     return "kn::print(" + join_comma(args) + ")";
                 }
                 if (callee->text == "len") {
-                    if (e->kids.size() < 2) return "0";
+                    if (e->kids.size() < 2) {
+                        saw_error_ = true;
+                        dg_.error("K3001", "len() без аргумента не поддержан бэкендом",
+                                  callee->span)
+                            .hint("len(x) — длина строки, списка или словаря")
+                            .emit();
+                        return "0";
+                    }
                     return "kn::len(" + gen_expr(e->kids[1].get()) + ")";
                 }
             }
@@ -599,7 +613,8 @@ std::string CodeGen::gen_expr(const Expr* e) {
                 if (mbase && mbase->kind == Expr::Ident) {
                     auto mv = map_vars_.find(mbase->text);
                     if (mv != map_vars_.end()) {
-                        const std::string& var = mv->first;
+                        const std::string& mname = mv->first;
+                        const std::string var = cpp_name(mname);
                         size_t sep = mv->second.find('\x1F');
                         std::string kt = mv->second.substr(0, sep);
                         std::string vt = mv->second.substr(sep + 1);
@@ -607,7 +622,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
                         auto wrong_args = [&](const std::string& want) {
                             saw_error_ = true;
                             dg_.error("K2006",
-                                      "метод '" + var + "." + meth + "' принимает " +
+                                      "метод '" + mname + "." + meth + "' принимает " +
                                           want,
                                       callee->span)
                                 .hint("у map<K, V> есть: contains(k), remove(k), "
@@ -715,7 +730,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
             // DataType.U32 -> DataType::U32 (перечисления)
             if (e->kids[0] && e->kids[0]->kind == Expr::Ident &&
                 enums_.count(e->kids[0]->text))
-                return e->kids[0]->text + "::" + e->field;
+                return cpp_name(e->kids[0]->text) + "::" + cpp_name(e->field);
             // Запись перебора словаря: pair.key -> .first, pair.value -> .second
             if (e->kids[0] && e->kids[0]->kind == Expr::Ident) {
                 auto ev = entry_vars_.find(e->kids[0]->text);
@@ -738,7 +753,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
             if (e->kids[0] && e->kids[0]->kind == Expr::Ident) {
                 auto mv = map_vars_.find(e->kids[0]->text);
                 if (mv != map_vars_.end()) {
-                    if (e->field == "size") return mv->first + ".size()";
+                    if (e->field == "size") return cpp_name(mv->first) + ".size()";
                     saw_error_ = true;
                     dg_.error("K3001",
                               "у словаря нет свойства '" + e->field + "'",
@@ -749,7 +764,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     return "0";
                 }
             }
-            return gen_expr(e->kids[0].get()) + "." + e->field;
+            return gen_expr(e->kids[0].get()) + "." + cpp_name(e->field);
         }
         case Expr::Index:
             return gen_expr(e->kids[0].get()) + "[" + gen_expr(e->kids[1].get()) + "]";
@@ -792,7 +807,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
             }
             for (size_t i = 0; i < vals.size(); ++i)
                 if (vals[i].empty()) vals[i] = gen_expr(i < e->kids.size() ? e->kids[i].get() : nullptr);
-            return e->field + "{" + join_comma(vals) + "}";
+            return cpp_name(e->field) + "{" + join_comma(vals) + "}";
         }
 
         case Expr::Comprehension: {
@@ -804,7 +819,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
             ss << "[&]{\n"
                << "                std::vector<typename std::decay_t<decltype("
                << gen_expr(src) << ")>::value_type> r;\n"
-               << "                for (auto& " << e->text << " : " << gen_expr(src)
+               << "                for (auto& " << cpp_name(e->text) << " : " << gen_expr(src)
                << ") {\n"
                << "                    if (" << (cond ? gen_expr(cond) : "true")
                << ") r.push_back(" << gen_expr(elem) << ");\n"
@@ -1040,8 +1055,18 @@ void CodeGen::gen_stmt(Stmt* s) {
                 line(gen_expr(s->kids[0].get()) + ";");
             break;
 
+        case Stmt::FnDecl:
+            // Вложенная функция мимо семы (G-9): молча теряться нельзя нигде.
+            saw_error_ = true;
+            dg_.error("K3001",
+                      "вложенная функция '" + s->name + "' не поддержана бэкендом",
+                      s->span)
+                .hint("объявляйте функции на верхнем уровне или внутри node")
+                .emit();
+            break;
+
         default:
-            // объявления функций/структур не инструкции — не сюда
+            // объявления структур не инструкции — не сюда
             break;
     }
 }
@@ -1087,16 +1112,20 @@ void CodeGen::declare_types(Stmt* root) {
             std::vector<std::string> fields;
             for (const auto& f : s->fields) fields.push_back(f.name);
             struct_fields_[s->name] = fields;
-            line("struct " + s->name + " {");
+            trace_line(s->span);
+            line("struct " + cpp_name(s->name) + " {");
             ind_++;
             for (const auto& f : s->fields) {
-                line(type_str(f.type.get()) + " " + f.name + ";");
+                line(type_str(f.type.get()) + " " + cpp_name(f.name) + ";");
             }
             ind_--;
             line("};");
         } else if (s->kind == Stmt::EnumDecl) {
             enums_.insert(s->name);
-            line("enum class " + s->name + " { " + join_comma(s->enum_items) + " };");
+            trace_line(s->span);
+            std::vector<std::string> items;
+            for (const auto& it : s->enum_items) items.push_back(cpp_name(it));
+            line("enum class " + cpp_name(s->name) + " { " + join_comma(items) + " };");
         }
     }
 }
@@ -1104,9 +1133,17 @@ void CodeGen::declare_types(Stmt* root) {
 void CodeGen::define_globals(Stmt* root) {
     if (!root) return;
     for (const auto& s : root->body) {
-        if (s && (s->kind == Stmt::Let || s->kind == Stmt::Const))
+        if (s && (s->kind == Stmt::Let || s->kind == Stmt::Const)) {
+            trace_line(s->span);
             gen_stmt(s.get());
+        }
     }
+}
+
+// G-5: снимок глобальных map/entry — база области видимости для тел.
+void CodeGen::snapshot_globals() {
+    map_vars_base_ = map_vars_;
+    entry_vars_base_ = entry_vars_;
 }
 
 // Печать одной функции верхнего уровня.
@@ -1128,7 +1165,12 @@ std::string CodeGen::fn_signature(Stmt* s) {
 
 // Печать одной функции верхнего уровня.
 void CodeGen::emit_fn(Stmt* s) {
+    // G-5: тело функции начинается из снимка глобалов; fn_signature ниже
+    // регистрирует её собственные map-параметры поверх него.
+    map_vars_ = map_vars_base_;
+    entry_vars_ = entry_vars_base_;
     line("");
+    trace_line(s->span);
     line(fn_signature(s) + " {");
     ind_++;
     if (s->block) gen_body(s->block->body);
@@ -1137,26 +1179,33 @@ void CodeGen::emit_fn(Stmt* s) {
 }
 
 
-void CodeGen::define_fns(Stmt* root) {
+// G-4: прототипы печатаются ДО глобальных инициализаторов и ДО тел —
+// вызов объявленной ниже функции, взаимная рекурсия и `let g = init();`
+// не упираются в g++ «was not declared in this scope» (был G-3, расширен).
+void CodeGen::declare_fns(Stmt* root) {
     if (!root) return;
-    // G-3: прототипы всех функций ДО тел — вызов объявленной ниже функции
-    // и взаимная рекурсия не упираются в g++ «was not declared in this scope».
-    {
-        std::set<std::string> protos;
-        for (const auto& s : root->body) {
-            if (!s) continue;
-            if (s->kind == Stmt::FnDecl) {
-                if (protos.insert(s->name).second)
-                    line(fn_signature(s.get()) + ";");
-            } else if ((s->kind == Stmt::NodeDecl ||
-                        s->kind == Stmt::IsolateDecl) && s->block) {
-                for (const auto& inner : s->block->body)
-                    if (inner && inner->kind == Stmt::FnDecl &&
-                        protos.insert(inner->name).second)
-                        line(fn_signature(inner.get()) + ";");
+    std::set<std::string> protos;
+    for (const auto& s : root->body) {
+        if (!s) continue;
+        if (s->kind == Stmt::FnDecl) {
+            if (protos.insert(s->name).second) {
+                trace_line(s->span);
+                line(fn_signature(s.get()) + ";");
             }
+        } else if ((s->kind == Stmt::NodeDecl ||
+                    s->kind == Stmt::IsolateDecl) && s->block) {
+            for (const auto& inner : s->block->body)
+                if (inner && inner->kind == Stmt::FnDecl &&
+                    protos.insert(inner->name).second) {
+                    trace_line(inner->span);
+                    line(fn_signature(inner.get()) + ";");
+                }
         }
     }
+}
+
+void CodeGen::define_fns(Stmt* root) {
+    if (!root) return;
     for (const auto& s : root->body) {
         if (!s) continue;
 
@@ -1200,7 +1249,10 @@ void CodeGen::define_fns(Stmt* root) {
 
             std::string fname =
                 "kn_iso_body_" + std::to_string(iso_jobs_.size());
+            map_vars_ = map_vars_base_;
+            entry_vars_ = entry_vars_base_;
             line("");
+            trace_line(s->span);
             line("void " + fname + "() {");
             ind_++;
             for (Stmt* st : plain) gen_stmt(st);
@@ -1214,11 +1266,14 @@ void CodeGen::define_fns(Stmt* root) {
 
 void CodeGen::define_entry(Stmt* root) {
     if (!root) return;
+    // G-8: entry ровно один на проект — второй в ТОМ ЖЕ файле раньше
+    // молча игнорировался (K3002 ловил только межфайловую пару).
     Stmt* entry = nullptr;
+    Stmt* extra_entry = nullptr;
     for (const auto& s : root->body) {
         if (s && s->kind == Stmt::AppEntry) {
-            entry = s.get();
-            break;
+            if (!entry) entry = s.get();
+            else if (!extra_entry) extra_entry = s.get();
         }
     }
     if (!entry) return;
@@ -1232,12 +1287,24 @@ void CodeGen::define_entry(Stmt* root) {
         return;
     }
     entry_done_ = true;
+    if (extra_entry) {
+        saw_error_ = true;
+        dg_.error("K3002", "в проекте несколько app_entry — в собранной программе "
+                           "может быть только одна точка входа",
+                  extra_entry->span)
+            .hint("оставьте app_entry в одном файле")
+            .emit();
+    }
     // Задачи узлов стартуют вместе с приложением — как systemd-юниты.
     for (const auto& job : iso_jobs_) {
         line("");
         line("std::thread " + job + "_t(" + job + ");");
     }
     line("");
+    trace_line(entry->span);
+    // G-5: у app_entry тоже своя область поверх глобального снимка.
+    map_vars_ = map_vars_base_;
+    entry_vars_ = entry_vars_base_;
     line("int main() {");
     ind_++;
     if (entry->block) gen_body(entry->block->body);

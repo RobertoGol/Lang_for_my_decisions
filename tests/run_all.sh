@@ -86,6 +86,22 @@ diag_expect broken_named_args K1016 1
 diag_expect broken_phantom K1017 1
 diag_expect broken_bin_digit K0003 1
 diag_expect broken_unclosed K1008 1
+diag_expect broken_nested_fn K2024 1
+
+# G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
+build_expect() { # файл код
+  local dir="$WORK/build_$1"; mkdir -p "$dir"
+  cp "tests/probes/$1.vc" "$dir/prog.vc"
+  local out rc
+  out="$(cd "$dir" && "$KINIC" build prog.vc -o prog 2>&1)"; rc=$?
+  if [ $rc -ne 0 ] && printf '%s' "$out" | grep -q "$2"; then
+    ok "$1 (build $2)"
+  else
+    bad "$1 (build: ждали $2, rc=$rc)"; printf '%s\n' "$out" | head -5
+  fi
+}
+build_expect two_entries K3002
+build_expect no_entry K4005
 
 # --- known-failures (H-5): пробы AUDIT, ещё сломаны. НЕ влияют на exit code:
 # секция честно печатает, что именно ещё не работает; после фаз T/O пробы

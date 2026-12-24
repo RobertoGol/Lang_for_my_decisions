@@ -142,6 +142,7 @@ private:
     };
     FnCtx fn_ctx_{};
     bool in_fn_ = false;
+    int fn_nest_ = 0; // G-9: глубина тел fn/app_entry (вложенный FnDecl — K2024)
     bool collect_only_ = false; // фаза сбора T-7: без тел
     bool seeded_ = false;       // корневой скоуп посеян из фазы сбора (T-7)
 
@@ -721,6 +722,20 @@ private:
                 break;
             }
             case Stmt::FnDecl: {
+                // G-9: вложенные функции запрещены (решение — SPEC §4).
+                // Тело проверяем как обычно, чтобы вызовы не сыпали следом
+                // K2002, — но честная K2024 на объявлении обязательна.
+                // (Прямые функции node сюда не попадают: node не увеличивает
+                // fn_nest_, это его законное место объявления.)
+                if (fn_nest_ > 0) {
+                    dg_.error("K2024",
+                              "вложенная функция '" + st->name +
+                                  "' не поддержана: функции объявляются только "
+                                  "на верхнем уровне или внутри node",
+                              st->span)
+                        .hint("вынесите '" + st->name + "' на верхний уровень файла")
+                        .emit();
+                }
                 Symbol s = register_fn(st);
                 const TypePtr ret_t = s.type->fn_ret;
 
@@ -743,7 +758,9 @@ private:
                 in_fn_ = true;
                 int saved_loops = loops_;
                 loops_ = 0; // у функции свои циклы — break не перепрыгивает границы
+                fn_nest_++;
                 if (st->block) walk_stmt(st->block.get());
+                fn_nest_--;
                 // T-4.1: не-void функция обязана возвращать на всех путях
                 // (грубо: хотя бы return в хвосте или обеих ветках if).
                 if (st->ret && st->block &&
@@ -800,7 +817,9 @@ private:
                 fn_ctx_.has_value_return = false;
                 in_fn_ = true;
                 push_scope();
+                fn_nest_++;
                 if (st->block) walk_stmt(st->block.get());
+                fn_nest_--;
                 pop_scope();
                 fn_ctx_ = saved_ctx;
                 in_fn_ = saved_in_fn;

@@ -103,6 +103,22 @@ try {
     DiagExpect 'broken_phantom' 'K1017' 1
     DiagExpect 'broken_bin_digit' 'K0003' 1
     DiagExpect 'broken_unclosed' 'K1008' 1
+    DiagExpect 'broken_nested_fn' 'K2024' 1
+
+    # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
+    function BuildExpect($name, $code) {
+        $dir = Join-Path $WORK "build_$name"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Copy-Item "tests/probes/$name.vc" (Join-Path $dir 'prog.vc')
+        Push-Location $dir
+        $out = (& $KINIC build prog.vc -o prog 2>&1 | Out-String)
+        $rc = $LASTEXITCODE
+        Pop-Location
+        if ($rc -ne 0 -and $out -match $code) { Ok "$name (build $code)" }
+        else { Bad "$name (build: ждали $code, rc=$rc)" }
+    }
+    BuildExpect 'two_entries' 'K3002'
+    BuildExpect 'no_entry' 'K4005'
 
     Write-Host '--- known-failures (H-5, на exit code не влияют) ---'
     Get-ChildItem 'tests/probes/knownfail/*.vc' | ForEach-Object {

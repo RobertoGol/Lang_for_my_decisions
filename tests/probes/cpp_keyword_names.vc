@@ -1,0 +1,10 @@
+struct class {
+    x: u32;
+}
+
+app_entry {
+    let c: class = class { x: 3 };
+    let kn__class = 1;
+    let class = 2;
+    print(c.x + kn__class * 10 + class);
+}

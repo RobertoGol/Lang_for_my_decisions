@@ -41,10 +41,12 @@ public:
     // --freestanding: прелюдия на WinAPI, честный срез языка (без кучи).
     void set_freestanding(bool fs) { freestanding_ = fs; }
 
-    // Шаг 1: структуры/перечисления файла; шаг 2: константы; шаг 3: функции.
+    // Порядок генерации (G-4): типы -> прототипы fn -> globals -> тела fn.
     void declare_types(Stmt* root);
+    void declare_fns(Stmt* root);   // G-4: только прототипы (для globals-init)
     void define_globals(Stmt* root);
-    void define_fns(Stmt* root);
+    void snapshot_globals();        // G-5: снимок map/entry для тел функций
+    void define_fns(Stmt* root);    // тела функций
 
     // app_entry -> int main (ровно один на проект).
     void define_entry(Stmt* root);
@@ -64,6 +66,7 @@ private:
     void error_unsupported(const char* code, const std::string& what, const Span& sp);
     void out_indent();
     void line(const std::string& text);
+    void trace_line(const Span& sp); // G-10: комментарий «// файл:строка»
 
     std::string type_str(const TypeExpr* t);
     std::string gen_expr(const Expr* e);
@@ -83,6 +86,12 @@ private:
 
     // Переменные перебора «for pair in map»: запись даёт .key / .value.
     std::set<std::string> entry_vars_;
+
+    // G-5: снимки глобальных map/entry после define_globals. Тело каждой
+    // функции стартует из снимка + свои параметры, а не из того, что
+    // оставила предыдущая функция (две fn с map одного имени разных типов).
+    std::map<std::string, std::string> map_vars_base_;
+    std::set<std::string> entry_vars_base_;
 
     // Что реально используется в проекте — по этим флагам печатается прелюдия.
     bool need_print_ = false, need_len_ = false, need_read_ = false;

@@ -443,8 +443,13 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         cg.begin();
         for (kinii::FileId fid : driver.order())
             cg.declare_types(driver.ast_of(fid));
+        // G-4: прототипы функций ДО глобальных инициализаторов — иначе
+        // `let g = init();` упирался в g++ «init was not declared».
+        for (kinii::FileId fid : driver.order())
+            cg.declare_fns(driver.ast_of(fid));
         for (kinii::FileId fid : driver.order())
             cg.define_globals(driver.ast_of(fid));
+        cg.snapshot_globals(); // G-5: база области видимости для тел функций
         for (kinii::FileId fid : driver.order())
             cg.define_fns(driver.ast_of(fid));
         for (kinii::FileId fid : entries)
@@ -475,12 +480,18 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         // -nostdlib: никакой CRT; вход задаёт сгенерированная _start.
         cmd += " -nostdlib -lkernel32 -e _start";
     }
+    std::string log_path = "kinic_build/" + stem + ".g++.log"; // G-11
+    cmd += " 2> \"" + log_path + "\"";
     int rc = std::system(cmd.c_str());
     if (rc != 0) {
-        std::cout << "итог: g++ вернул код " << (rc == -1 ? -1 : rc)
-                  << " — см. ошибки выше\n";
+        // G-11: вывод внешнего g++ пользователю не показываем — это шум
+        // чужого тулчейна, а не диагностики kinic. Полный лог — в файл.
+        std::cout << "ошибка внешнего компилятора (g++): сгенерированный C++ не собрался\n"
+                  << "  C++-файл: " << cpp_path << "\n"
+                  << "  полный лог g++: " << log_path << "\n";
         return 1;
     }
+    std::filesystem::remove(log_path);
     std::cout << "собрано: " << exe_path << "\n";
     return 0;
 }
