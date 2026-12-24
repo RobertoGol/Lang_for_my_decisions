@@ -586,6 +586,10 @@ void hover_at(const std::string& path, const std::string& uri,
                     decl_file = &sema.files[sym->file];
             }
         }
+        auto sym_type_text = [](const Symbol* s) -> std::string {
+            if (!s || !s->type || s->type->kind == Type::Unknown) return "";
+            return type_to_text(s->type.get());
+        };
         if (sym) {
             if (sym->kind == Symbol::Field) {
                 // в таблице поля лежат как "Point.x"
@@ -593,7 +597,7 @@ void hover_at(const std::string& path, const std::string& uri,
                 std::string owner =
                     d == std::string::npos ? "" : sym->name.substr(0, d);
                 info = "поле '" + name + "' структуры " + owner +
-                       (sym->type_text.empty() ? "" : " — " + sym->type_text);
+                       (sym_type_text(sym).empty() ? "" : " — " + sym_type_text(sym));
             } else {
                 const Stmt* def = find_decl(driver.ast_of(sym->file), name);
                 switch (sym->kind) {
@@ -602,15 +606,18 @@ void hover_at(const std::string& path, const std::string& uri,
                             info = render_fn_sig(*def);
                         } else {
                             info = "fn " + name + "()";
-                            if (!sym->type_text.empty() && sym->type_text != "void")
-                                info += " -> " + sym->type_text;
+                            if (sym->type && sym->type->kind == Type::Fn &&
+                                sym->type->fn_ret &&
+                                sym->type->fn_ret->kind != Type::Void)
+                                info += " -> " + type_to_text(sym->type->fn_ret.get());
                         }
                         break;
                     case Symbol::Struct:
-                        if (sym->type_text == "node" || sym->type_text == "isolate") {
+                        if (sym->is_node || sym->is_isolate) {
+                            const std::string word = sym->is_node ? "node" : "isolate";
                             for (const auto& d : builtin_docs())
-                                if (d.match == sym->type_text) info = d.text;
-                            info = sym->type_text + " " + name +
+                                if (d.match == word) info = d.text;
+                            info = word + " " + name +
                                    (info.empty() ? "" : " — " + info);
                         } else {
                             info = def ? render_struct_sig(*def) : "struct " + name;
@@ -622,12 +629,12 @@ void hover_at(const std::string& path, const std::string& uri,
                     case Symbol::Var:
                     case Symbol::Const:
                         info = (sym->is_const ? "const " : "let ") + name +
-                               (sym->type_text.empty()
+                               (sym_type_text(sym).empty()
                                     ? " (тип выводится сам)"
-                                    : (": " + sym->type_text));
+                                    : (": " + sym_type_text(sym)));
                         break;
                     default:
-                        info = name + (sym->type_text.empty() ? "" : " — " + sym->type_text);
+                        info = name + (sym_type_text(sym).empty() ? "" : " — " + sym_type_text(sym));
                 }
             }
             if (sym->span.file != kNoFile && sym->span.begin.line) {

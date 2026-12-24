@@ -1,2 +1,0 @@
-// expect-mode: check-fail
-app_entry { if (1) { print(1); } }

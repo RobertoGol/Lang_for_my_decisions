@@ -38,45 +38,7 @@ const Symbol* Scope::find(const std::string& name) const {
 
 namespace {
 
-// ---------- размер типов (байты) — пригодится оптимизатору ----------
-
-uint32_t type_size_of(const TypeExpr* t) {
-    if (!t) return 0;
-    switch (t->kind) {
-        case TypeExpr::Named: {
-            if (t->name == "u8") return 1;
-            if (t->name == "u16") return 2;
-            if (t->name == "u32") return 4;
-            if (t->name == "u64") return 8;
-            if (t->name == "bool") return 1;
-            if (t->name == "ptr" || t->name == "v_addr") return 8;
-            if (t->name == "v_word") return 4;
-            return 0;
-        }
-        case TypeExpr::Array:
-            return t->array_len * type_size_of(t->elem.get());
-        default:
-            return 0;
-    }
-}
-
-std::string type_text_of(const TypeExpr* t) {
-    if (!t) return "<выведен>";
-    switch (t->kind) {
-        case TypeExpr::Named:
-            return t->name;
-        case TypeExpr::Cell:
-            return t->name.empty() ? "cell" : "cell:" + t->name;
-        case TypeExpr::List:
-            return "list<" + type_text_of(t->elem.get()) + ">";
-        case TypeExpr::Map:
-            return "map<" + type_text_of(t->elem.get()) + ", " +
-                   type_text_of(t->val.get()) + ">";
-        case TypeExpr::Array:
-            return type_text_of(t->elem.get()) + "[" + std::to_string(t->array_len) + "]";
-    }
-    return "?";
-}
+// type_size_of/type_text_of переехали в type.cpp (type_byte_size/type_to_text) — T-1.
 
 // Точка-путь вида "console.print" — пусто, если это не цепочка имён через точку.
 std::string dotted_path(const Expr* e) {
@@ -129,6 +91,20 @@ private:
     std::vector<std::unique_ptr<Scope>> scopes_;
     int loops_ = 0; // глубина циклов: break/continue живут только в них
 
+    // Реестр структур текущего файла: имя -> Type::Struct с полями (T-1/T-6).
+    std::map<std::string, TypePtr> structs_;
+
+    // Контекст текущей функции для проверок return (T-3.3/T-4). Не стек:
+    // FnDecl не вкладываются (node-функции — отдельные FnDecl с save/restore).
+    struct FnCtx {
+        std::string name;
+        TypePtr ret; // Void, если '->' в объявлении нет
+        Span decl_span;
+        bool has_value_return = false;
+    };
+    FnCtx fn_ctx_{};
+    bool in_fn_ = false;
+
     Scope* cur() { return scopes_.back().get(); }
 
     void push_scope() {
@@ -137,6 +113,77 @@ private:
         scopes_.push_back(std::move(s));
     }
     void pop_scope() { if (!scopes_.empty()) scopes_.pop_back(); }
+
+    TypePtr sym_type_of(const Symbol* s) const {
+        return (s && s->type) ? s->type : type_unknown();
+    }
+
+    TypePtr struct_field_type(const Type& st, const std::string& field) const {
+        for (const auto& f : st.fields)
+            if (f.first == field) return f.second;
+        return nullptr;
+    }
+
+    // Тип структуры по имени: реестр этого файла, затем символы проекта
+    // (кросс-файловые поля — T-6.1; порядок обхода файлов — T-7).
+    TypePtr find_struct_type(const std::string& name) {
+        auto it = structs_.find(name);
+        if (it != structs_.end()) return it->second;
+        const Symbol* s = scopes_.empty() ? nullptr : cur()->find(name);
+        if (!s) s = find_global(name);
+        if (s && s->kind == Symbol::Struct && s->type &&
+            s->type->kind == Type::Struct)
+            return s->type;
+        auto tit = out_.top_decls.find(name);
+        if (tit != out_.top_decls.end() && tit->second.type &&
+            tit->second.type->kind == Type::Struct)
+            return tit->second.type;
+        auto git = res_.global.find(name);
+        if (git != res_.global.end() && git->second.type &&
+            git->second.type->kind == Type::Struct)
+            return git->second.type;
+        return nullptr;
+    }
+
+    // Гарантированно возвращает значение на этом пути? Грубая проверка
+    // T-4.1: хвост блока, обе ветки if, все ветки decide при наличии else.
+    bool stmt_guarantees_return(const Stmt* st) {
+        if (!st) return false;
+        switch (st->kind) {
+            case Stmt::Return:
+                return !st->kids.empty();
+            case Stmt::Block:
+                return list_guarantees_return(st->body);
+            case Stmt::If:
+                return list_guarantees_return(st->body) &&
+                       list_guarantees_return(st->else_body);
+            case Stmt::Decide: {
+                bool has_else = false;
+                for (const auto& c : st->cases) {
+                    if (!c.value) has_else = true;
+                    else if (!list_guarantees_return(c.body)) return false;
+                }
+                return has_else && !st->cases.empty();
+            }
+            default:
+                return false;
+        }
+    }
+    bool list_guarantees_return(const std::vector<std::unique_ptr<Stmt>>& body) {
+        return !body.empty() && stmt_guarantees_return(body.back().get());
+    }
+
+    // Условие if/while/тернарника/comprehension обязано быть bool (T-5.1).
+    void check_bool_condition(const Expr* e, const char* what) {
+        TypePtr t = expr_type_of(e);
+        if (t->kind == Type::Unknown || t->kind == Type::Bool) return;
+        dg_.error("K2003",
+                  std::string(what) + " должно быть bool, а здесь '" +
+                      type_to_text(t.get()) + "'",
+                  e->span)
+            .hint("условия в KINII — только bool: if (x > 0), if (flag)")
+            .emit();
+    }
 
     void declare(const Symbol& s) {
         auto& syms = cur()->syms;
@@ -229,59 +276,163 @@ private:
         return false;
     }
 
-    // Грубая проверка типов при присваивании.
+    // Проверка присваиваемости dst <- src по разрешённым типам (T-1).
     // role — необязательное уточнение («ключ», «значение») для сообщений
     // про словарь: помогает показать, какая именно часть пары не совпала.
-    void check_assign_type(const std::string& dst, const std::string& src, const Span& sp,
-                           const std::string& role = "") {
-        if (dst.empty() || src.empty()) return;
-        if (dst == src) return;
-
-        static const std::set<std::string> nums = {"u8", "u16", "u32", "u64", "v_word"};
-        bool dst_num = nums.count(dst) != 0, src_num = nums.count(src) != 0;
-        if (dst_num && src_num) return; // числа между собой: усечение ловится
-                                        // честно K2005 при литералах (B-08)
-        if (dst.rfind("cell", 0) == 0 || src.rfind("cell", 0) == 0) return;
-        if (dst.rfind("<выведен>", 0) == 0 || src.rfind("<выведен>", 0) == 0) return;
-
+    void check_assignable(const Type* dst, const Type* src, const Span& sp,
+                          const std::string& role = "") {
+        if (!dst || !src) return;
+        if (types_assignable(*dst, *src)) return;
+        const std::string d = type_to_text(dst);
+        const std::string s = type_to_text(src);
         auto b = dg_.error("K2003",
                            role.empty()
-                               ? "несоответствие типов: нельзя записать '" + src +
-                                     "' в '" + dst + "'"
+                               ? "несоответствие типов: нельзя записать '" + s +
+                                     "' в '" + d + "'"
                                : "несоответствие типов в словаре: " + role +
-                                     " (" + dst + "), а записывается '" + src + "'",
+                                     " (" + d + "), а записывается '" + s + "'",
                            sp);
         if (role.empty())
-            b.hint("'" + dst + "' хранит совсем другое, чем даёт '" + src + "'");
+            b.hint("'" + d + "' хранит совсем другое, чем даёт '" + s + "'");
         else
-            b.hint("ожидался тип '" + dst + "'");
-        if (dst == "u32" && src == "string")
+            b.hint("ожидался тип '" + d + "'");
+        if (dst->kind == Type::Int && src->kind == Type::String)
             b.hint("строку нельзя записать в целое число — типы должны совпадать");
         b.emit();
     }
 
-    // Тип выражения (грубая оценка для сообщений).
-    std::string expr_type(const Expr* e) {
-        if (!e) return "";
+    // Присваивание по ВЫРАЖЕНИЮ: литерал списка может инициализировать
+    // и list<...>, и честный массив T[N] (его длина — K1015 в парсере).
+    // Тип литерала как List<T> против Array дал бы ложный K2003, поэтому
+    // для литералов спускаемся рекурсивно к элементам.
+    void check_expr_assignable(const Type* dst, const Expr* src_expr,
+                               const Span& sp, const std::string& role = "") {
+        if (!dst || !src_expr) return;
+        if (src_expr->kind == Expr::ListLit &&
+            (dst->kind == Type::Array || dst->kind == Type::List)) {
+            for (const auto& k : src_expr->kids)
+                check_expr_assignable(dst->elem.get(), k.get(), k->span);
+            return;
+        }
+        check_assignable(dst, expr_type_of(src_expr).get(), sp, role);
+    }
+
+
+    // Тип выражения (разрешённый Type). Неизвестное -> Unknown:
+    // types_assignable его пропускает — честная тишина лучше ложной ошибки.
+    // Функция ЧИСТАЯ (без диагностик): ошибки вывода — гетерогенные
+    // литералы, тернарник — эмитит walk_expr один раз в своём месте.
+    TypePtr expr_type_of(const Expr* e) {
+        if (!e) return type_unknown();
         switch (e->kind) {
-            case Expr::Num: return "u32";
-            case Expr::Str: return "string";
-            case Expr::Bool: return "bool";
+            case Expr::Num: return type_int(32, "u32");
+            case Expr::Str: return type_string();
+            case Expr::Bool: return type_bool();
             case Expr::Ident: {
                 const Symbol* s = cur()->find(e->text);
-                return s ? s->type_text : "";
+                if (!s) s = find_global(e->text);
+                return s ? sym_type_of(s) : type_unknown();
             }
             case Expr::Binary: {
                 const std::string& op = e->text;
                 if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" ||
                     op == ">=" || op == "&&" || op == "||")
-                    return "bool";
-                if (op == "+" && expr_type(e->kids[0].get()) == "string") return "string";
-                return "u32";
+                    return type_bool();
+                TypePtr lt = e->kids.size() > 0 ? expr_type_of(e->kids[0].get()) : type_unknown();
+                TypePtr rt = e->kids.size() > 1 ? expr_type_of(e->kids[1].get()) : type_unknown();
+                if (op == "+" && (lt->kind == Type::String || rt->kind == Type::String))
+                    return type_string();
+                if (lt->kind == Type::Int) return lt;
+                if (rt->kind == Type::Int) return rt;
+                return type_int(32, "u32");
             }
-            default: return "";
+            case Expr::Unary: {
+                if (e->text == "!") return type_bool();
+                TypePtr ot = e->kids.empty() ? type_unknown() : expr_type_of(e->kids[0].get());
+                return ot->kind == Type::Int ? ot : type_int(32, "u32");
+            }
+            case Expr::Ternary:
+                return e->kids.size() > 1 ? expr_type_of(e->kids[1].get()) : type_unknown();
+            case Expr::Call: {
+                const Expr* callee = e->kids.empty() ? nullptr : e->kids[0].get();
+                if (!callee) return type_unknown();
+                if (callee->kind == Expr::Ident) {
+                    const Symbol* s = cur()->find(callee->text);
+                    if (!s) s = find_global(callee->text);
+                    if (s && s->type && s->type->kind == Type::Fn && s->type->fn_ret)
+                        return s->type->fn_ret;
+                    if (callee->text == "print") return type_void();
+                    if (callee->text == "len") return type_int(32, "u32");
+                    return type_unknown();
+                }
+                const std::string path = dotted_path(callee);
+                if (path == "console.read_input" || path == "console.read_line")
+                    return type_string();
+                if (path == "sys.time.now") return type_int(64, "u64");
+                if (path == "sys.rnd.next") return type_int(32, "u32");
+                if (path == "sys.exit") return type_void();
+                return type_unknown();
+            }
+            case Expr::Index: {
+                if (e->kids.empty()) return type_unknown();
+                TypePtr bt = expr_type_of(e->kids[0].get());
+                if ((bt->kind == Type::List || bt->kind == Type::Array) && bt->elem)
+                    return bt->elem;
+                if (bt->kind == Type::Map && bt->val) return bt->val;
+                return type_unknown();
+            }
+            case Expr::Member: {
+                if (e->kids.empty()) return type_unknown();
+                TypePtr ot = expr_type_of(e->kids[0].get());
+                if (ot->kind == Type::MapEntry) {
+                    if (e->field == "key") return ot->elem ? ot->elem : type_unknown();
+                    if (e->field == "value") return ot->val ? ot->val : type_unknown();
+                    return type_unknown();
+                }
+                if (ot->kind == Type::Enum) return ot;
+                if (ot->kind == Type::Struct) {
+                    TypePtr st = find_struct_type(ot->name);
+                    if (st) {
+                        TypePtr ft = struct_field_type(*st, e->field);
+                        if (ft) return ft;
+                    }
+                }
+                return type_unknown();
+            }
+            case Expr::ListLit: {
+                // T-2.2: тип элемента — по первому известному элементу
+                // (однородность проверяет walk_expr).
+                for (const auto& k : e->kids) {
+                    TypePtr t = expr_type_of(k.get());
+                    if (t->kind != Type::Unknown) return type_list(t);
+                }
+                return type_list(type_unknown());
+            }
+            case Expr::MapLit: {
+                // T-2.3: K/V выводятся по первому известному ключу/значению.
+                TypePtr kt = type_unknown(), vt = type_unknown();
+                for (size_t i = 0; i + 1 < e->kids.size(); i += 2) {
+                    if (kt->kind == Type::Unknown) kt = expr_type_of(e->kids[i].get());
+                    if (vt->kind == Type::Unknown) vt = expr_type_of(e->kids[i + 1].get());
+                }
+                return type_map(kt, vt);
+            }
+            case Expr::StructLit:
+                return type_struct(e->field);
+            case Expr::Comprehension: {
+                if (e->kids.size() > 1) {
+                    TypePtr st = expr_type_of(e->kids[1].get());
+                    if ((st->kind == Type::List || st->kind == Type::Array) && st->elem)
+                        return type_list(st->elem);
+                    if (st->kind == Type::Map)
+                        return type_list(type_map_entry(st->elem, st->val));
+                }
+                return type_list(type_unknown());
+            }
         }
+        return type_unknown();
     }
+
 
     void walk_stmt(const Stmt* st) {
         if (!st) return;
@@ -296,11 +447,9 @@ private:
                 Symbol s;
                 s.kind = (st->kind == Stmt::Const) ? Symbol::Const : Symbol::Var;
                 s.name = st->name;
-                s.type_text = type_text_of(st->type.get());
-                s.type_size = type_size_of(st->type.get());
-                if (st->type && st->type->kind == TypeExpr::Map)
-                    s.kv_types = type_text_of(st->type->elem.get()) + '\x1F' +
-                                 type_text_of(st->type->val.get());
+                const TypePtr declared =
+                    st->type ? resolve_type(st->type.get()) : nullptr;
+                s.type = declared ? declared : type_unknown();
                 s.is_const = (st->kind == Stmt::Const);
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
@@ -308,110 +457,160 @@ private:
 
                 if (st->init) {
                     walk_expr(st->init.get());
+                    const TypePtr init_t = expr_type_of(st->init.get());
 
-                    // Честная проверка B-08: целочисленный литерал обязан
-                    // помещаться в честно объявленный тип — молчаливое
-                    // усечение C++ честно запрещено (K2005).
-                    if (st->type && st->init->kind == Expr::Num) {
-                        const std::string tt = type_text_of(st->type.get());
-                        static const std::set<std::string> width_types = {
-                            "u8", "u16", "u32", "u64"};
-                        if (width_types.count(tt) != 0) {
-                            unsigned long long v = 0;
-                            bool bad = false;
+                    if (!declared) {
+                        // Без аннотации тип выводим из инициализатора (T-2.1;
+                        // для словаря — T-2.3 вместо обязательного K1014).
+                        // Дозаписываем в хранимый символ и top_decls, только
+                        // если это именно наше объявление (не дубль K2001).
+                        auto same_decl = [&](const Symbol& sym) {
+                            return sym.span.begin.line == s.span.begin.line &&
+                                   sym.span.begin.col == s.span.begin.col;
+                        };
+                        if (Symbol* stored = cur()->find(s.name)) {
+                            if (same_decl(*stored) &&
+                                (!stored->type ||
+                                 stored->type->kind == Type::Unknown))
+                                stored->type = init_t;
+                        }
+                        auto tit = out_.top_decls.find(s.name);
+                        if (tit != out_.top_decls.end() && same_decl(tit->second))
+                            tit->second.type = init_t;
+                    } else {
+                        auto lit_value = [](const std::string& txt,
+                                            unsigned long long& v) -> bool {
                             try {
-                                v = std::stoull(st->init->text, nullptr, 0);
+                                v = std::stoull(txt, nullptr, 0);
+                                return true;
                             } catch (const std::exception&) {
-                                bad = true; // сам u64 не вместил
+                                return false; // сам u64 не вместил
                             }
-                            unsigned long long mx = 0;
-                            if (tt == "u8") mx = 255ULL;
-                            else if (tt == "u16") mx = 65535ULL;
-                            else if (tt == "u32") mx = 4294967295ULL;
-                            else mx = 18446744073709551615ULL;
-                            if (bad || v > mx) {
-                                auto b = dg_.error(
-                                    "K2005",
-                                    "литерал " + st->init->text +
-                                        " не помещается в " + tt +
-                                        " (честный предел " + std::to_string(mx) +
-                                        ")",
-                                    st->init->span);
-                                b.hint("молчаливое усечение честно запрещено — возьмите более широкий тип");
-                                b.emit();
+                        };
+                        // Честная проверка B-08 (K2005): литерал обязан
+                        // помещаться в объявленный целочисленный тип.
+                        if (declared->kind == Type::Int &&
+                            st->init->kind == Expr::Num) {
+                            const unsigned long long mx =
+                                declared->int_bits >= 64
+                                    ? ~0ULL
+                                    : ((1ULL << declared->int_bits) - 1ULL);
+                            unsigned long long v = 0;
+                            if (!lit_value(st->init->text, v) || v > mx) {
+                                dg_.error("K2005",
+                                          "литерал " + st->init->text +
+                                              " не помещается в " +
+                                              type_to_text(declared.get()) +
+                                              " (честный предел " +
+                                              std::to_string(mx) + ")",
+                                          st->init->span)
+                                    .hint("молчаливое усечение честно запрещено — возьмите более широкий тип")
+                                    .emit();
                             }
                         }
-                    }
-
-                    if (st->type && st->type->kind == TypeExpr::Map) {
-                        // Словарю с типом проверяем каждую пару честно:
-                        // ключ -> K, значение -> V (K2003 с ролью для пояснения).
-                        const std::string kt = type_text_of(st->type->elem.get());
-                        const std::string vt = type_text_of(st->type->val.get());
-                        const Expr* lit = st->init.get();
-                        for (size_t i = 0; i + 1 < lit->kids.size(); i += 2) {
-                            check_assign_type(kt, expr_type(lit->kids[i].get()),
-                                              lit->kids[i]->span, "ключ");
-                            check_assign_type(vt, expr_type(lit->kids[i + 1].get()),
-                                              lit->kids[i + 1]->span, "значение");
+                        // T-8.2: отрицательный литерал в unsigned запрещён
+                        // (все целые типы KINII беззнаковые; -5 иначе молча
+                        // превращалось в 4294967291).
+                        if (declared->kind == Type::Int &&
+                            st->init->kind == Expr::Unary &&
+                            st->init->text == "-" && !st->init->kids.empty() &&
+                            st->init->kids[0]->kind == Expr::Num) {
+                            unsigned long long v = 0;
+                            if (lit_value(st->init->kids[0]->text, v) && v != 0) {
+                                dg_.error("K2005",
+                                          "отрицательный литерал -" +
+                                              st->init->kids[0]->text +
+                                              " нельзя записать в unsigned " +
+                                              type_to_text(declared.get()),
+                                          st->init->span)
+                                    .hint("все целые типы KINII беззнаковые: вычитание из нуля не определено")
+                                    .emit();
+                            }
                         }
-                    } else if (st->type) {
-                        std::string src = expr_type(st->init.get());
-                        std::string dst = type_text_of(st->type.get());
-                        if (!src.empty() && !dst.empty())
-                            check_assign_type(dst, src, st->init->span);
-                    } else if (st->init->kind == Expr::MapLit) {
-                        // По одной паре [«хлеб»: 50] не видно, что за словарь:
-                        // следующая пара может добавить новый тип ключа.
-                        dg_.error("K1014",
-                                  "словарь без типа — не могу вывести ключ и значение",
-                                  st->init->span)
-                            .hint("пары могут быть разнородными, поэтому тип указывается явно")
-                            .fix("как должно выглядеть:",
-                                 "let map<string, u32> цены = [\"хлеб\": 50];")
-                            .emit();
+                        if (declared->kind == Type::Map &&
+                            st->init->kind == Expr::MapLit) {
+                            // Словарю с типом проверяем каждую пару честно:
+                            // ключ -> K, значение -> V (K2003 с ролью).
+                            const Expr* lit = st->init.get();
+                            for (size_t i = 0; i + 1 < lit->kids.size(); i += 2) {
+                                check_assignable(declared->elem.get(),
+                                                 expr_type_of(lit->kids[i].get()).get(),
+                                                 lit->kids[i]->span, "ключ");
+                                check_assignable(declared->val.get(),
+                                                 expr_type_of(lit->kids[i + 1].get()).get(),
+                                                 lit->kids[i + 1]->span, "значение");
+                            }
+                        } else {
+                            check_expr_assignable(declared.get(), st->init.get(),
+                                                  st->init->span);
+                        }
                     }
                 }
                 break;
             }
-
             case Stmt::FnDecl: {
                 Symbol s;
                 s.kind = Symbol::Fn;
                 s.name = st->name;
-                s.type_text = st->ret ? type_text_of(st->ret.get()) : "void";
+                std::vector<TypePtr> params_t;
+                for (const auto& pr : st->params)
+                    params_t.push_back(resolve_type(pr.type.get()));
+                const TypePtr ret_t =
+                    st->ret ? resolve_type(st->ret.get()) : type_void();
+                s.type = type_fn(params_t, ret_t);
                 s.is_pub = st->is_pub;
-                s.param_count = (int)st->params.size();
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
                 declare(s);
 
                 push_scope();
-                for (const auto& p : st->params) {
+                for (const auto& pr : st->params) {
                     Symbol ps;
                     ps.kind = Symbol::Param;
-                    ps.name = p.name;
-                    ps.type_text = type_text_of(p.type.get());
-                    if (p.type && p.type->kind == TypeExpr::Map)
-                        ps.kv_types = type_text_of(p.type->elem.get()) + '\x1F' +
-                                      type_text_of(p.type->val.get());
+                    ps.name = pr.name;
+                    ps.type = resolve_type(pr.type.get());
                     ps.file = fid_;
-                    ps.span = p.span;
+                    ps.span = pr.span;
                     declare(ps);
                 }
+                FnCtx saved_ctx = fn_ctx_;
+                bool saved_in_fn = in_fn_;
+                fn_ctx_.name = st->name;
+                fn_ctx_.ret = ret_t;
+                fn_ctx_.decl_span = s.span;
+                fn_ctx_.has_value_return = false;
+                in_fn_ = true;
                 int saved_loops = loops_;
                 loops_ = 0; // у функции свои циклы — break не перепрыгивает границы
                 if (st->block) walk_stmt(st->block.get());
+                // T-4.1: не-void функция обязана возвращать на всех путях
+                // (грубо: хотя бы return в хвосте или обеих ветках if).
+                if (st->ret && st->block &&
+                    !stmt_guarantees_return(st->block.get())) {
+                    dg_.error("K2015",
+                              "функция '" + st->name +
+                                  "' объявлена с возвратом '" +
+                                  type_to_text(ret_t.get()) +
+                                  "', но не все пути возвращают значение",
+                              s.span)
+                        .hint("добавьте return в конец тела или ветку else с return")
+                        .emit();
+                }
                 loops_ = saved_loops;
+                fn_ctx_ = saved_ctx;
+                in_fn_ = saved_in_fn;
                 pop_scope();
                 break;
             }
-
             case Stmt::StructDecl: {
+                TypePtr st_t = type_struct(st->name);
+                for (const auto& f : st->fields)
+                    st_t->fields.push_back({f.name, resolve_type(f.type.get())});
+                structs_[st->name] = st_t;
                 Symbol s;
                 s.kind = Symbol::Struct;
                 s.name = st->name;
-                s.type_text = "struct";
+                s.type = st_t;
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
                 declare(s);
@@ -419,37 +618,47 @@ private:
                     Symbol fs;
                     fs.kind = Symbol::Field;
                     fs.name = st->name + "." + f.name;
-                    fs.type_text = type_text_of(f.type.get());
+                    fs.type = resolve_type(f.type.get());
                     fs.file = fid_;
                     fs.span = f.span;
                     declare(fs);
                 }
                 break;
             }
-
             case Stmt::EnumDecl: {
                 Symbol s;
                 s.kind = Symbol::Enum;
                 s.name = st->name;
-                s.type_text = "enum";
+                s.type = type_enum(st->name);
+                s.enum_items = st->enum_items;
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
                 declare(s);
                 break;
             }
-
             case Stmt::NodeDecl:
             case Stmt::IsolateDecl: {
                 Symbol s;
                 s.kind = Symbol::Struct;
                 s.name = st->name;
-                s.type_text = (st->kind == Stmt::NodeDecl) ? "node" : "isolate";
+                s.type = type_struct(st->name);
+                s.is_node = (st->kind == Stmt::NodeDecl);
+                s.is_isolate = (st->kind == Stmt::IsolateDecl);
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
                 declare(s);
+                FnCtx saved_ctx = fn_ctx_;
+                bool saved_in_fn = in_fn_;
+                fn_ctx_.name = st->name;
+                fn_ctx_.ret = type_void();
+                fn_ctx_.decl_span = s.span;
+                fn_ctx_.has_value_return = false;
+                in_fn_ = true;
                 push_scope();
                 if (st->block) walk_stmt(st->block.get());
                 pop_scope();
+                fn_ctx_ = saved_ctx;
+                in_fn_ = saved_in_fn;
                 // Функции узла — функции проекта: поднимаем их на верхний уровень
                 // (кодогенерация делает то же самое — честная пара).
                 if (st->block) {
@@ -458,10 +667,13 @@ private:
                         Symbol f;
                         f.kind = Symbol::Fn;
                         f.name = inner->name;
-                        f.type_text =
-                            inner->ret ? type_text_of(inner->ret.get()) : "void";
+                        std::vector<TypePtr> params_t;
+                        for (const auto& pr : inner->params)
+                            params_t.push_back(resolve_type(pr.type.get()));
+                        f.type = type_fn(params_t,
+                                         inner->ret ? resolve_type(inner->ret.get())
+                                                    : type_void());
                         f.is_pub = inner->is_pub;
-                        f.param_count = (int)inner->params.size();
                         f.file = fid_;
                         f.span = inner->name_span.file != kNoFile ? inner->name_span
                                                                   : inner->span;
@@ -470,14 +682,21 @@ private:
                 }
                 break;
             }
-
             case Stmt::AppEntry: {
+                FnCtx saved_ctx = fn_ctx_;
+                bool saved_in_fn = in_fn_;
+                fn_ctx_.name = "app_entry";
+                fn_ctx_.ret = type_void();
+                fn_ctx_.decl_span = st->span;
+                fn_ctx_.has_value_return = false;
+                in_fn_ = true;
                 push_scope();
                 if (st->block) walk_stmt(st->block.get());
                 pop_scope();
+                fn_ctx_ = saved_ctx;
+                in_fn_ = saved_in_fn;
                 break;
             }
-
             case Stmt::Block: {
                 push_scope();
                 for (const auto& b : st->body) walk_stmt(b.get());
@@ -486,7 +705,10 @@ private:
             }
 
             case Stmt::If: {
-                if (!st->kids.empty()) walk_expr(st->kids[0].get());
+                if (!st->kids.empty()) {
+                    walk_expr(st->kids[0].get());
+                    check_bool_condition(st->kids[0].get(), "условие if");
+                }
                 push_scope();
                 for (const auto& b : st->body) walk_stmt(b.get());
                 pop_scope();
@@ -497,7 +719,10 @@ private:
             }
 
             case Stmt::While: {
-                if (!st->kids.empty()) walk_expr(st->kids[0].get());
+                if (!st->kids.empty()) {
+                    walk_expr(st->kids[0].get());
+                    check_bool_condition(st->kids[0].get(), "условие while");
+                }
                 push_scope();
                 loops_++;
                 for (const auto& b : st->body) walk_stmt(b.get());
@@ -518,20 +743,25 @@ private:
             case Stmt::ForIn: {
                 if (!st->kids.empty()) walk_expr(st->kids[0].get());
                 push_scope();
-                // По словарю перебор идёт по записям: у записи ровно два
-                // поля — .key и .value. Запоминаем K/V, чтобы это честно
-                // проверить (и не путать с перебором списка).
-                std::string kv;
-                if (!st->kids.empty() && st->kids[0]->kind == Expr::Ident) {
-                    const Symbol* base = cur()->find(st->kids[0]->text);
-                    if (!base) base = find_global(st->kids[0]->text);
-                    if (base) kv = base->kv_types;
+                // Тип переменной перебора — из типа источника (T-1):
+                // список/массив -> элемент; словарь -> запись (.key/.value);
+                // строка -> string. Раньше стояли псевдостроки
+                // «<элемент списка>», ломавшие проверки типов внутри цикла.
+                TypePtr elem_t = type_unknown();
+                if (!st->kids.empty()) {
+                    TypePtr src_t = expr_type_of(st->kids[0].get());
+                    if ((src_t->kind == Type::List || src_t->kind == Type::Array) &&
+                        src_t->elem)
+                        elem_t = src_t->elem;
+                    else if (src_t->kind == Type::Map)
+                        elem_t = type_map_entry(src_t->elem, src_t->val);
+                    else if (src_t->kind == Type::String)
+                        elem_t = type_string();
                 }
                 Symbol v;
                 v.kind = Symbol::Var;
                 v.name = st->name;
-                v.type_text = kv.empty() ? "<элемент списка>" : "<запись словаря>";
-                v.kv_types = kv;
+                v.type = elem_t;
                 v.file = fid_;
                 v.span = st->span;
                 declare(v);
@@ -541,7 +771,6 @@ private:
                 pop_scope();
                 break;
             }
-
             case Stmt::Decide: {
                 if (!st->kids.empty()) walk_expr(st->kids[0].get());
                 if (st->cases.empty()) {
@@ -568,10 +797,42 @@ private:
                 break;
             }
 
-            case Stmt::Return:
+            case Stmt::Return: {
                 if (!st->kids.empty()) walk_expr(st->kids[0].get());
+                // Проверки возврата (T-3.3/T-4.2/T-4.3) по контексту функции.
+                if (in_fn_ && fn_ctx_.ret) {
+                    if (st->kids.empty()) {
+                        if (fn_ctx_.ret->kind != Type::Void &&
+                            fn_ctx_.ret->kind != Type::Unknown) {
+                            dg_.error("K2019",
+                                      "return без значения в функции '" +
+                                          fn_ctx_.name +
+                                          "', которая объявлена с возвратом '" +
+                                          type_to_text(fn_ctx_.ret.get()) + "'",
+                                      st->span)
+                                .hint("верните значение: return <значение>;")
+                                .emit();
+                        }
+                    } else {
+                        fn_ctx_.has_value_return = true;
+                        if (fn_ctx_.ret->kind == Type::Void) {
+                            dg_.error("K2018",
+                                      "return со значением в функции '" +
+                                          fn_ctx_.name +
+                                          "' без объявленного возврата",
+                                      st->kids[0]->span)
+                                .hint("уберите значение или объявите возврат: fn " +
+                                      fn_ctx_.name + "(...) -> <тип>")
+                                .emit();
+                        } else {
+                            check_expr_assignable(fn_ctx_.ret.get(),
+                                                  st->kids[0].get(),
+                                                  st->kids[0]->span);
+                        }
+                    }
+                }
                 break;
-
+            }
             case Stmt::Break:
             case Stmt::Continue:
                 // честность: break/continue выходят из ближайшего цикла.
@@ -624,16 +885,22 @@ private:
                             b.label(sym->span, "объявлена константой здесь");
                         b.hint("константа не изменяется: объявите let");
                         b.emit();
+                    } else if (sym) {
+                        // T-1: присваивание по разрешённым типам (раньше
+                        // несоответствие молча текло в g++).
+                        check_expr_assignable(sym->type.get(),
+                                              e->kids[1].get(),
+                                              e->kids[1]->span);
                     } else if (!is_known_root(dst->text)) {
                         reference(dst->text, dst->span);
                     }
                 } else if (dst->kind == Expr::Index && dst->kids[0]->kind == Expr::Ident) {
                     // m[ключ] = значение: ключ должен подходить под K,
-                    // записываемое — под V. Информацию о K/V несёт символ.
+                    // записываемое — под V. Информацию о K/V несёт тип символа.
                     const Symbol* base = cur()->find(dst->kids[0]->text);
                     if (!base) base = find_global(dst->kids[0]->text);
                     if (base && base->is_const) {
-                        // Честная K2004 и для индексной записи в константу.
+                        // Честная K2004 и для индексной записи в константу (T-10.2).
                         auto b = dg_.error(
                             "K2004",
                             "нельзя писать в константу '" + dst->kids[0]->text + "'",
@@ -642,44 +909,85 @@ private:
                             b.label(base->span, "объявлена константой здесь");
                         b.hint("константа не изменяется: объявите let");
                         b.emit();
-                    } else if (base && !base->kv_types.empty()) {
-                        size_t sep = base->kv_types.find('\x1F');
-                        std::string kt = base->kv_types.substr(0, sep);
-                        std::string vt = base->kv_types.substr(sep + 1);
-                        check_assign_type(kt, expr_type(dst->kids[1].get()),
-                                          dst->kids[1]->span, "ключ");
-                        check_assign_type(vt, expr_type(e->kids[1].get()),
-                                          e->kids[1]->span, "значение");
+                    } else if (base && base->type &&
+                               base->type->kind == Type::Map) {
+                        check_assignable(base->type->elem.get(),
+                                         expr_type_of(dst->kids[1].get()).get(),
+                                         dst->kids[1]->span, "ключ");
+                        check_assignable(base->type->val.get(),
+                                         expr_type_of(e->kids[1].get()).get(),
+                                         e->kids[1]->span, "значение");
                     }
                     reference(dst->kids[0]->text, dst->kids[0]->span);
                     walk_expr(dst->kids[1].get());
                 } else {
+                    // T-10.3: запись в поле const-структуры — та же K2004.
+                    if (dst->kind == Expr::Member && !dst->kids.empty() &&
+                        dst->kids[0]->kind == Expr::Ident) {
+                        const Symbol* base = cur()->find(dst->kids[0]->text);
+                        if (!base) base = find_global(dst->kids[0]->text);
+                        if (base && base->is_const) {
+                            auto b = dg_.error(
+                                "K2004",
+                                "нельзя писать в константу '" + dst->kids[0]->text + "'",
+                                dst->kids[0]->span);
+                            if (base->span.begin.line)
+                                b.label(base->span, "объявлена константой здесь");
+                            b.hint("константа не изменяется: объявите let");
+                            b.emit();
+                        }
+                    }
                     walk_expr(dst); // Member: проверка поля; Index: проверка базы
+                    // Тип поля/элемента против записываемого (T-1).
+                    check_expr_assignable(expr_type_of(dst).get(),
+                                          e->kids[1].get(),
+                                          e->kids[1]->span);
                 }
                 walk_expr(e->kids[1].get());
                 break;
             }
-
             case Expr::Call: {
                 walk_expr(e->kids[0].get());
                 const Expr* callee = e->kids[0].get();
                 if (callee->kind == Expr::Ident) {
                     const Symbol* s = cur()->find(callee->text);
                     if (!s) s = find_global(callee->text);
-                    if (s && s->kind == Symbol::Fn && s->param_count >= 0 &&
+                    if (s && s->kind == Symbol::Fn && s->type &&
+                        s->type->kind == Type::Fn &&
                         (s->file == fid_ || is_imported(s->file) || res_.project_wide)) {
-                        size_t nargs = e->kids.size() - 1;
-                        if (nargs != (size_t)s->param_count) {
+                        const size_t nargs = e->kids.size() - 1;
+                        const auto& params = s->type->fn_params;
+                        if (nargs != params.size()) {
+                            // T-3.1 (K2006): число аргументов против сигнатуры.
                             auto b = dg_.error(
                                 "K2006",
                                 "функция '" + callee->text + "' принимает " +
-                                    std::to_string(s->param_count) +
+                                    std::to_string(params.size()) +
                                     " аргумент(ов), передано " +
                                     std::to_string(nargs),
                                 e->span);
                             b.label(s->span, "объявлена здесь");
                             b.hint("сверьтесь со списком параметров в объявлении");
                             b.emit();
+                        } else {
+                            // T-3.2: типы аргументов против сигнатуры (K2003,
+                            // а не утечка в g++).
+                            for (size_t i = 0; i < nargs; ++i)
+                                check_expr_assignable(params[i].get(),
+                                                      e->kids[i + 1].get(),
+                                                      e->kids[i + 1]->span);
+                        }
+                    }
+                    // len(x): x обязан быть строкой/списком/словарём, не числом.
+                    if (callee->text == "len" && e->kids.size() == 2) {
+                        TypePtr at = expr_type_of(e->kids[1].get());
+                        if (at->kind == Type::Int || at->kind == Type::Bool) {
+                            dg_.error("K2003",
+                                      "len принимает строку, список или словарь, а не '" +
+                                          type_to_text(at.get()) + "'",
+                                      e->kids[1]->span)
+                                .hint("len(\"abc\") == 3; len(5) смысла не имеет")
+                                .emit();
                         }
                     }
                 }
@@ -709,7 +1017,6 @@ private:
                 for (size_t i = 1; i < e->kids.size(); ++i) walk_expr(e->kids[i].get());
                 break;
             }
-
             case Expr::Member: {
                 const Expr* obj = e->kids[0].get();
                 // Честная проверка B-07: поле/метод на результате вызова или
@@ -729,8 +1036,10 @@ private:
                 }
                 if (obj->kind == Expr::Ident) {
                     const Symbol* tsym = cur()->find(obj->text);
+                    if (!tsym) tsym = find_global(obj->text);
+                    TypePtr ot = tsym ? sym_type_of(tsym) : type_unknown();
                     // Запись перебора словаря: честно только .key / .value.
-                    if (tsym && tsym->type_text == "<запись словаря>") {
+                    if (ot->kind == Type::MapEntry) {
                         if (e->field != "key" && e->field != "value") {
                             std::string best = lev(e->field, "key") <=
                                                        lev(e->field, "value")
@@ -747,56 +1056,59 @@ private:
                         walk_expr(obj);
                         break;
                     }
-                    // Имя структуры: либо сам тип (Point.x), либо переменная этого типа (p.x)
-                    std::string sname;
-                    if (tsym) {
-                        if (tsym->kind == Symbol::Struct) {
-                            sname = obj->text;
-                        } else if (tsym->kind == Symbol::Var || tsym->kind == Symbol::Const) {
-                            auto it = out_.top_decls.find(tsym->type_text);
-                            if (it != out_.top_decls.end() && it->second.kind == Symbol::Struct)
-                                sname = tsym->type_text;
-                        }
-                    }
-                    if (!sname.empty()) {
-                        std::string prefix = sname + ".";
-                        const Symbol* fsym = nullptr;
-                        for (const auto& kv : out_.top_decls)
-                            if (kv.first == prefix + e->field) fsym = &kv.second;
-                        if (!fsym) {
+                    // Перечисление: вариант обязан существовать (T-6.3).
+                    if (tsym && tsym->kind == Symbol::Enum) {
+                        bool ok = false;
+                        for (const auto& it : tsym->enum_items)
+                            if (it == e->field) ok = true;
+                        if (!ok) {
                             std::string best;
                             size_t bd = SIZE_MAX;
-                            for (const auto& kv : out_.top_decls) {
-                                if (kv.first.rfind(prefix, 0) != 0) continue;
-                                size_t d = lev(e->field, kv.first.substr(prefix.size()));
-                                if (d < bd) {
-                                    bd = d;
-                                    best = kv.first;
-                                }
+                            std::string have;
+                            for (const auto& it : tsym->enum_items) {
+                                have += (have.empty() ? "" : ", ") + it;
+                                size_t d = lev(e->field, it);
+                                if (d < bd) { bd = d; best = it; }
                             }
-                            auto b = dg_.error(
-                                "K2007", "в структуре '" + sname + "' нет поля '" + e->field + "'",
-                                e->span);
+                            auto b = dg_.error("K2007",
+                                               "в перечислении '" + obj->text +
+                                                   "' нет варианта '" + e->field + "'",
+                                               e->span);
+                            if (!best.empty() && bd <= 2) b.suggest(best);
+                            b.hint(have.empty() ? "у перечисления нет вариантов"
+                                                : "есть варианты: " + have);
+                            b.emit();
+                        }
+                    } else {
+                        // Структура: поле обязано существовать. Реестр —
+                        // текущий файл и символы всего проекта (T-6.1):
+                        // раньше кросс-файловое поле текло в g++.
+                        TypePtr st_t;
+                        if (ot->kind == Type::Struct)
+                            st_t = find_struct_type(ot->name);
+                        else if (tsym && tsym->kind == Symbol::Struct)
+                            st_t = find_struct_type(obj->text);
+                        if (st_t && !struct_field_type(*st_t, e->field)) {
+                            std::string best;
+                            size_t bd = SIZE_MAX;
+                            std::string have;
+                            for (const auto& f : st_t->fields) {
+                                have += (have.empty() ? "" : ", ") + f.first;
+                                size_t d = lev(e->field, f.first);
+                                if (d < bd) { bd = d; best = f.first; }
+                            }
+                            auto b = dg_.error("K2007",
+                                               "в структуре '" + st_t->name +
+                                                   "' нет поля '" + e->field + "'",
+                                               e->span);
                             if (!best.empty() && bd <= 2) {
-                                b.suggest(best.substr(prefix.size()));
-                                const Symbol* bs = cur()->find(best);
+                                b.suggest(best);
+                                const Symbol* bs = cur()->find(st_t->name + "." + best);
                                 if (bs && bs->file == fid_)
                                     b.label(bs->span, "похожее поле объявлено здесь");
-                                std::string have;
-                                for (const auto& kv : out_.top_decls)
-                                    if (kv.first.rfind(prefix, 0) == 0)
-                                        have += (have.empty() ? "" : ", ") +
-                                                kv.first.substr(prefix.size());
-                                if (!have.empty()) b.hint("есть поля: " + have);
-                            } else {
-                                std::string have;
-                                for (const auto& kv : out_.top_decls)
-                                    if (kv.first.rfind(prefix, 0) == 0)
-                                        have += (have.empty() ? "" : ", ") +
-                                                kv.first.substr(prefix.size());
-                                b.hint(have.empty() ? "у структуры нет полей"
-                                                    : "есть поля: " + have);
                             }
+                            b.hint(have.empty() ? "у структуры нет полей"
+                                                : "есть поля: " + have);
                             b.emit();
                         }
                     }
@@ -804,75 +1116,179 @@ private:
                 walk_expr(obj);
                 break;
             }
-
             case Expr::StructLit: {
-                // Проверяем, что перечисленные поля есть у структуры.
-                const Symbol* tsym = cur()->find(e->field);
-                if (tsym && tsym->kind == Symbol::Struct &&
-                    e->fields.size() == e->kids.size()) {
-                    std::string prefix = e->field + ".";
+                // Проверяем структуру по реестру: поля существуют (K2008),
+                // все объявленные поля заданы (T-6.2/K2020 — раньше молча 0),
+                // типы значений совпадают с типами полей.
+                TypePtr st_t = find_struct_type(e->field);
+                if (st_t && e->fields.size() == e->kids.size()) {
                     for (size_t k = 0; k < e->fields.size(); ++k) {
                         const std::string& fname = e->fields[k];
-                        bool ok = false;
-                        for (const auto& kv : out_.top_decls)
-                            if (kv.first == prefix + fname) ok = true;
-                        if (ok) continue;
-                        std::string best;
-                        size_t bd = SIZE_MAX;
-                        for (const auto& kv : out_.top_decls) {
-                            if (kv.first.rfind(prefix, 0) != 0) continue;
-                            size_t d = lev(fname, kv.first.substr(prefix.size()));
-                            if (d < bd) {
-                                bd = d;
-                                best = kv.first;
+                        TypePtr ft = struct_field_type(*st_t, fname);
+                        if (!ft) {
+                            std::string best;
+                            size_t bd = SIZE_MAX;
+                            std::string have;
+                            for (const auto& f : st_t->fields) {
+                                have += (have.empty() ? "" : ", ") + f.first;
+                                size_t d = lev(fname, f.first);
+                                if (d < bd) { bd = d; best = f.first; }
                             }
+                            auto b = dg_.error("K2008",
+                                               "в структуре '" + e->field +
+                                                   "' нет поля '" + fname + "'",
+                                               e->kids[k]->span);
+                            if (!best.empty() && bd <= 2) b.suggest(best);
+                            b.hint(have.empty() ? "у структуры нет полей"
+                                                : "есть поля: " + have);
+                            b.emit();
+                        } else {
+                            check_expr_assignable(ft.get(), e->kids[k].get(),
+                                                  e->kids[k]->span);
                         }
-                        auto b = dg_.error(
-                            "K2008",
-                            "в структуре '" + e->field + "' нет поля '" + fname + "'",
-                            e->kids[k]->span);
-                        if (!best.empty() && bd <= 2)
-                            b.suggest(best.substr(prefix.size()));
-                        std::string have;
-                        for (const auto& kv : out_.top_decls)
-                            if (kv.first.rfind(prefix, 0) == 0)
-                                have +=
-                                    (have.empty() ? "" : ", ") + kv.first.substr(prefix.size());
-                        b.hint(have.empty() ? "у структуры нет полей" : "есть поля: " + have);
-                        b.emit();
+                    }
+                    for (const auto& f : st_t->fields) {
+                        bool set = false;
+                        for (const auto& n : e->fields)
+                            if (n == f.first) set = true;
+                        if (!set) {
+                            dg_.error("K2020",
+                                      "в литерале структуры '" + e->field +
+                                          "' не задано поле '" + f.first +
+                                          "' — оно молча стало бы нулём",
+                                      e->span)
+                                .hint("структ-литерал задаёт ВСЕ поля (defaults в KINII нет)")
+                                .emit();
+                        }
                     }
                 }
                 for (const auto& k : e->kids) walk_expr(k.get());
                 break;
             }
-
             case Expr::Comprehension: {
                 // Переменная comprehension (`[i for i in xs ...]`) видна
-                // только внутри самого comprehension.
+                // только внутри самого comprehension; тип — из источника.
                 push_scope();
+                TypePtr elem_t = type_unknown();
+                if (e->kids.size() > 1) {
+                    TypePtr src_t = expr_type_of(e->kids[1].get());
+                    if ((src_t->kind == Type::List || src_t->kind == Type::Array) &&
+                        src_t->elem)
+                        elem_t = src_t->elem;
+                    else if (src_t->kind == Type::Map)
+                        elem_t = type_map_entry(src_t->elem, src_t->val);
+                }
                 Symbol v;
                 v.kind = Symbol::Var;
                 v.name = e->text;
-                v.type_text = "<элемент списка>";
+                v.type = elem_t;
                 v.file = fid_;
                 v.span = e->span;
                 cur()->syms[v.name] = v; // без declare(): перекрытие внешнего имени — норма
                 if (!e->kids.empty()) walk_expr(e->kids[0].get());      // элемент
                 if (e->kids.size() > 1) walk_expr(e->kids[1].get());    // источник
-                if (e->kids.size() > 2) walk_expr(e->kids[2].get());    // условие
+                if (e->kids.size() > 2) {
+                    walk_expr(e->kids[2].get());                        // условие
+                    check_bool_condition(e->kids[2].get(), "условие comprehension");
+                }
                 pop_scope();
                 break;
             }
-
-            case Expr::Binary:
+            case Expr::Binary: {
+                for (const auto& k : e->kids) walk_expr(k.get());
+                // T-9: деление/остаток на литеральный ноль — ошибка ещё на
+                // check, а не SIGFPE в рантайме.
+                if ((e->text == "/" || e->text == "%") && e->kids.size() > 1) {
+                    const Expr* rhs = e->kids[1].get();
+                    bool zero = false;
+                    auto lit_is_zero = [](const Expr* x) -> bool {
+                        if (x->kind == Expr::Unary && x->text == "-" &&
+                            !x->kids.empty())
+                            x = x->kids[0].get();
+                        if (x->kind != Expr::Num) return false;
+                        try {
+                            return std::stoull(x->text, nullptr, 0) == 0;
+                        } catch (const std::exception&) {
+                            return false;
+                        }
+                    };
+                    zero = lit_is_zero(rhs);
+                    if (zero) {
+                        dg_.error("K2021",
+                                  "деление на ноль литерала: так нельзя ещё до запуска",
+                                  rhs->span)
+                            .hint(e->text == "/"
+                                      ? "знаменатель обязан быть ненулевым в рантайме; литеральный 0 — ошибка компиляции"
+                                      : "остаток от деления на 0 не определён; литеральный 0 — ошибка компиляции")
+                            .emit();
+                    }
+                }
+                break;
+            }
+            case Expr::ListLit: {
+                for (const auto& k : e->kids) walk_expr(k.get());
+                // T-2.2: список однороден (иначе раньше молча текло в g++).
+                TypePtr ref_t = type_unknown();
+                for (const auto& k : e->kids) {
+                    TypePtr t = expr_type_of(k.get());
+                    if (t->kind == Type::Unknown) continue;
+                    if (ref_t->kind == Type::Unknown) { ref_t = t; continue; }
+                    if (!types_assignable(*ref_t, *t) ||
+                        !types_assignable(*t, *ref_t)) {
+                        dg_.error("K2003",
+                                  "элемент списка имеет тип '" +
+                                      type_to_text(t.get()) +
+                                      "', а предыдущие элементы — '" +
+                                      type_to_text(ref_t.get()) + "'",
+                                  k->span)
+                            .hint("список хранит элементы одного типа; приведите элементы к одному типу")
+                            .emit();
+                    }
+                }
+                break;
+            }
+            case Expr::MapLit: {
+                for (const auto& k : e->kids) walk_expr(k.get());
+                // T-2.3: пары однородны по K и по V (тип словаря выводится
+                // по первой паре; разнородность — честная ошибка).
+                TypePtr kref = type_unknown(), vref = type_unknown();
+                for (size_t i = 0; i + 1 < e->kids.size(); i += 2) {
+                    TypePtr kt = expr_type_of(e->kids[i].get());
+                    TypePtr vt = expr_type_of(e->kids[i + 1].get());
+                    if (kref->kind == Type::Unknown) kref = kt;
+                    else check_assignable(kref.get(), kt.get(),
+                                          e->kids[i]->span, "ключ");
+                    if (vref->kind == Type::Unknown) vref = vt;
+                    else check_assignable(vref.get(), vt.get(),
+                                          e->kids[i + 1]->span, "значение");
+                }
+                break;
+            }
+            case Expr::Ternary: {
+                for (const auto& k : e->kids) walk_expr(k.get());
+                if (e->kids.size() > 2) {
+                    check_bool_condition(e->kids[0].get(), "условие тернарника");
+                    // T-5.2: ветки одного типа.
+                    TypePtr t1 = expr_type_of(e->kids[1].get());
+                    TypePtr t2 = expr_type_of(e->kids[2].get());
+                    if (t1->kind != Type::Unknown && t2->kind != Type::Unknown &&
+                        !types_assignable(*t1, *t2) &&
+                        !types_assignable(*t2, *t1)) {
+                        dg_.error("K2003",
+                                  "ветки тернарника разных типов: '" +
+                                      type_to_text(t1.get()) + "' и '" +
+                                      type_to_text(t2.get()) + "'",
+                                  e->kids[2]->span)
+                            .hint("приведите обе ветки к одному типу")
+                            .emit();
+                    }
+                }
+                break;
+            }
             case Expr::Unary:
-            case Expr::Ternary:
             case Expr::Index:
-            case Expr::ListLit:
-            case Expr::MapLit:
                 for (const auto& k : e->kids) walk_expr(k.get());
                 break;
-
             case Expr::Num:
             case Expr::Str:
             case Expr::Bool:

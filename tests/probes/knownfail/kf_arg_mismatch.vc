@@ -1,3 +1,0 @@
-// expect-mode: check-fail
-fn f(a: u32) { print(a); }
-app_entry { f("строка"); }

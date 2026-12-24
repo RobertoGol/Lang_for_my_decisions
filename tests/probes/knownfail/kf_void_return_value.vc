@@ -1,3 +1,0 @@
-// expect-mode: check-fail
-fn f() { return 5; }
-app_entry { f(); }
