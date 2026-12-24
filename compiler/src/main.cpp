@@ -20,7 +20,9 @@
 #include "kinii/parser.h"
 #include "kinii/sema.h"
 
+#include <cerrno>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -35,6 +37,9 @@
 #define KINIC_ISATTY _isatty
 #define KINIC_FILENO _fileno
 #else
+#include <fcntl.h>
+#include <sys/types.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #define KINIC_ISATTY isatty
 #define KINIC_FILENO fileno
@@ -141,7 +146,7 @@ void print_help(std::ostream& os) {
        << "  kinic lex <файлы...>      разбор на токены (отладка лексера)\n"
        << "  kinic check <файлы...>    проверить проект (лексер + парсер + семантика)\n"
        << "  kinic opt <файлы...>      оптимизировать с отчётом «что и почему»\n"
-       << "  kinic build <файлы...>    собрать exe: [-o имя] (g++ внутри)\n"
+       << "  kinic build <файлы...>    собрать exe: [-o имя] [--cxx путь] (g++ внутри)\n"
        << "  kinic lsp                 языковой сервер для VS Code (stdio)\n"
        
 "  kinic fmt <files...>      format: print to stdout; with -i -- in place\n"
@@ -317,6 +322,120 @@ int cmd_opt(const std::vector<std::string>& files, bool color) {
 }
 
 // Сборка: kinic build <файлы...> [-o out.exe] [--tiny] [--freestanding]
+// B-1: внешний компилятор запускается без shell (argv-массив) — пути с
+// пробелами и кавычками не требуют квотирования и не ломаются о shell.
+// Компилятор: --cxx <путь> или env KINII_CXX, по умолчанию g++.
+// Возврат: код выхода компилятора; -1 — не запустился (spawn_errno задан).
+std::string cxx_from_env() {
+    const char* e = std::getenv("KINII_CXX");
+    return (e && *e) ? std::string(e) : std::string("g++");
+}
+
+#ifdef _WIN32
+// Правила квотирования командной строки MSVC/CreateProcess.
+std::string quote_arg_win(const std::string& a) {
+    if (!a.empty() && a.find_first_of(" \t\"") == std::string::npos) return a;
+    std::string out = "\"";
+    size_t run = 0;
+    for (char c : a) {
+        if (c == '\\') { ++run; continue; }
+        for (size_t i = 0; i < run * 2; ++i) out += '\\';
+        run = 0;
+        if (c == '"') out += "\\\"";
+        else out += c;
+    }
+    for (size_t i = 0; i < run * 2; ++i) out += '\\';
+    out += '"';
+    return out;
+}
+
+int run_cxx(const std::vector<std::string>& argv, const std::string& log_path,
+            int& spawn_errno) {
+    spawn_errno = 0;
+    HANDLE hlog = CreateFileA(log_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                              nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hlog == INVALID_HANDLE_VALUE) {
+        spawn_errno = static_cast<int>(GetLastError());
+        return -1;
+    }
+    std::string cmdline;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        if (i) cmdline += ' ';
+        cmdline += quote_arg_win(argv[i]);
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = hlog;
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE, 0,
+                             nullptr, nullptr, &si, &pi);
+    CloseHandle(hlog);
+    if (!ok) {
+        spawn_errno = static_cast<int>(GetLastError());
+        return -1;
+    }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return static_cast<int>(code);
+}
+#else
+int run_cxx(const std::vector<std::string>& argv, const std::string& log_path,
+            int& spawn_errno) {
+    spawn_errno = 0;
+    int errpipe[2];
+    if (pipe(errpipe) != 0) { spawn_errno = errno; return -1; }
+    fcntl(errpipe[1], F_SETFD, FD_CLOEXEC);
+    pid_t pid = fork();
+    if (pid < 0) {
+        spawn_errno = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(errpipe[0]);
+        int fd = open(log_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            int e = errno;
+            ssize_t w = write(errpipe[1], &e, sizeof(e));
+            (void)w;
+            _exit(127);
+        }
+        dup2(fd, 2);
+        if (fd > 2) close(fd);
+        std::vector<char*> args;
+        args.reserve(argv.size() + 1);
+        for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        execvp(args[0], args.data());
+        int e = errno;
+        ssize_t w = write(errpipe[1], &e, sizeof(e));
+        (void)w;
+        _exit(127);
+    }
+    close(errpipe[1]);
+    int child_errno = 0;
+    ssize_t got = read(errpipe[0], &child_errno, sizeof(child_errno));
+    close(errpipe[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) break;
+    }
+    if (got == static_cast<ssize_t>(sizeof(child_errno))) {
+        spawn_errno = child_errno;
+        return -1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return 1;
+}
+#endif
+
 // Полный конвейер: проверки -> оптимизация -> генерация C++ -> g++ -> exe.
 //
 // Профиль tiny (для охоты за байтом и будущей freestanding-ОС):
@@ -331,7 +450,8 @@ int cmd_opt(const std::vector<std::string>& files, bool color) {
 //   (K3001 на string/list/map/read/node). Линкуем: -nostdlib -lkernel32,
 //   вход — наша _start.
 int cmd_build(const std::vector<std::string>& files, const std::string& out,
-              bool color, bool tiny, bool freestanding = false, bool optimize = true) {
+              bool color, bool tiny, bool freestanding = false, bool optimize = true,
+              const std::string& cxx = "") {
     if (files.empty()) return 0;
     if (!out.empty() && files.size() > 1) {
         std::cerr << "kinic build: -o задаётся для одного входного файла\n";
@@ -480,32 +600,42 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         }
     }
 
-    std::cout << "сгенерирован " << cpp_path << " — запускаю g++...\n";
-    std::string cmd = "g++ \"" + cpp_path + "\" -o \"" + exe_path +
-                      "\" -std=c++20";
+    std::string cxx_path = !cxx.empty() ? cxx : cxx_from_env(); // B-1.2
+    std::cout << "сгенерирован " << cpp_path << " — запускаю " << cxx_path << "...\n";
+    std::vector<std::string> cxx_argv = {cxx_path, cpp_path, "-o", exe_path, "-std=c++20"};
     if (tiny) {
         std::cout << "профиль tiny: -O1 + выкинуты исключения/RTTI, "
                      "мёртвые секции отброшены\n";
         // -Os/-Oz на этом тулчейне (gcc 16.1, MinGW) ломают линковку
         // std::string (undefined basic_string move ctor) — поэтому -O1.
-        cmd += " -O1 -fno-exceptions -fno-rtti -fno-threadsafe-statics"
-               " -ffunction-sections -fdata-sections -Wl,--gc-sections -s";
+        cxx_argv.insert(cxx_argv.end(), {"-O1", "-fno-exceptions", "-fno-rtti",
+                                         "-fno-threadsafe-statics", "-ffunction-sections",
+                                         "-fdata-sections", "-Wl,--gc-sections", "-s"});
     } else {
-        cmd += " -O2 -s";
+        cxx_argv.insert(cxx_argv.end(), {"-O2", "-s"});
     }
     if (freestanding) {
         // -nostdlib: никакой CRT; вход задаёт сгенерированная _start.
-        cmd += " -nostdlib -lkernel32 -e _start";
+        cxx_argv.insert(cxx_argv.end(), {"-nostdlib", "-lkernel32", "-e", "_start"});
     }
     std::string log_path = "kinic_build/" + stem + ".g++.log"; // G-11
-    cmd += " 2> \"" + log_path + "\"";
-    int rc = std::system(cmd.c_str());
+    int spawn_errno = 0;
+    int rc = run_cxx(cxx_argv, log_path, spawn_errno);
+    if (rc < 0) {
+        // B-1.3: компилятора нет — честное сообщение с подсказкой, не тихий 127.
+        std::cout << "внешний компилятор '" << cxx_path << "' не найден или не запустился: "
+                  << std::strerror(spawn_errno) << "\n"
+                  << "  подсказка: поставьте MinGW (g++) или укажите компилятор: "
+                     "--cxx <путь> либо env KINII_CXX\n";
+        return 1;
+    }
     if (rc != 0) {
-        // G-11: вывод внешнего g++ пользователю не показываем — это шум
+        // G-11: вывод внешнего компилятора пользователю не показываем — это шум
         // чужого тулчейна, а не диагностики kinic. Полный лог — в файл.
-        std::cout << "ошибка внешнего компилятора (g++): сгенерированный C++ не собрался\n"
+        std::cout << "ошибка внешнего компилятора (" << cxx_path
+                  << "): сгенерированный C++ не собрался\n"
                   << "  C++-файл: " << cpp_path << "\n"
-                  << "  полный лог g++: " << log_path << "\n";
+                  << "  полный лог компилятора: " << log_path << "\n";
         return 1;
     }
     std::filesystem::remove(log_path);
@@ -606,6 +736,7 @@ int main(int argc, char** argv) {
         bool tiny = false;
         bool freestanding = false;
         bool no_opt = false;
+        std::string cxx;
         std::vector<std::string> files;
         for (size_t i = 1; i < positional.size(); ++i) {
             if (positional[i] == "-o" && i + 1 < positional.size()) {
@@ -614,6 +745,8 @@ int main(int argc, char** argv) {
                 tiny = true;
             } else if (positional[i] == "--freestanding") {
                 freestanding = true;
+            } else if (positional[i] == "--cxx" && i + 1 < positional.size()) {
+                cxx = positional[++i];
             } else if (positional[i] == "--no-opt") {
                 no_opt = true;
             } else {
@@ -633,7 +766,7 @@ int main(int argc, char** argv) {
                 for (const auto& e : prefixed(dir, pr.entries)) {
                     std::vector<std::string> one = prefixed(dir, pr.lib);
                     one.push_back(e);
-                    int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt);
+                    int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt, cxx);
                     if (rc != 0) return rc;
                 }
                 return 0;
@@ -648,7 +781,7 @@ int main(int argc, char** argv) {
             std::cerr << "kinic build: укажите хотя бы один файл\n";
             return 2;
         }
-        return cmd_build(files, out, color, tiny, freestanding, !no_opt);
+        return cmd_build(files, out, color, tiny, freestanding, !no_opt, cxx);
     }
 
     if (cmd == "fmt") {
