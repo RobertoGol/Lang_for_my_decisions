@@ -8,6 +8,7 @@
 
 #include "kinii/lexer.h"
 
+#include <algorithm>
 #include <string_view>
 #include <unordered_map>
 
@@ -477,6 +478,11 @@ Token lex_sql_tag(Lexer& L, DiagnosticEngine& dg) {
 
 std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine& diags,
                             bool keep_comments) {
+    // Комментарии нормализуем к LF (убираем \r): иначе CRLF-вход протекает в вывод
+    // fmt (хвостовой \r у строк) и форматирование перестаёт быть идемпотентным.
+    auto strip_cr = [](std::string& s) {
+        s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
+    };
     Lexer L{fid, src, diags};
     std::vector<Token> out;
 
@@ -502,6 +508,7 @@ std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine
                     Token t;
                     t.type = Tok::Comment;
                     t.text = L.src.substr(cs, L.pos - cs);
+                    strip_cr(t.text);
                     t.begin = cb;
                     t.end = L.here();
                     out.push_back(std::move(t));
@@ -527,6 +534,7 @@ std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine
                     Token t;
                     t.type = Tok::Comment;
                     t.text = L.src.substr(cs, L.pos - cs);
+                    strip_cr(t.text);
                     t.begin = cb;
                     t.end = L.here();
                     out.push_back(std::move(t));

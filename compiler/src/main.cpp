@@ -659,6 +659,12 @@ namespace kinii { int cmd_lsp(); } // lsp.cpp: LSP-сервер поверх std
 int main(int argc, char** argv) {
 #ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8); // русский текст в консоли Windows
+    // Бинарный режим stdio: текстовый режим MSVCRT превращает \n в \r\n на выводе
+    // (fmt перестаёт быть идемпотентным на Windows) и ломает кадрирование LSP
+    // (Content-Length считается в байтах).
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
 #endif
 
     std::vector<std::string> args(argv + 1, argv + argc);
