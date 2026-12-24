@@ -12,6 +12,7 @@
 // Код выхода: 0 — ошибок нет, 1 — есть ошибки.
 
 #include "kinii/codegen.h"
+#include "kinii/codegen_ctos.h" // M-2: бэкенд ctos-bc
 #include "kinii/diagnostic.h"
 #include "kinii/driver.h"
 #include "kinii/fmt.h"
@@ -56,6 +57,13 @@ bool parse_target(const std::string& s, Target& t) {
     if (s == "host") { t = Target::Host; return true; }
     if (s == "win") { t = Target::Win; return true; }
     if (s == "linux") { t = Target::Linux; return true; }
+    return false;
+}
+
+// ---- бэкенд сборки (M-2): cpp (натив) или ctos-bc (байткод CTOS v1.1) ----
+bool parse_backend(const std::string& s, bool& ctos_bc) {
+    if (s == "cpp") { ctos_bc = false; return true; }
+    if (s == "ctos-bc") { ctos_bc = true; return true; }
     return false;
 }
 
@@ -344,6 +352,8 @@ void print_help(std::ostream& os) {
        << "  --target <host|win|linux>     (только build) профиль артефакта; пока влияет\n"
        << "                                на суффикс .exe: win — с .exe, linux — без\n"
        << "  --tiny                        профиль -O1 без исключений и RTTI\n"
+       << "  --backend <cpp|ctos-bc>       (только build) cpp — натив, ctos-bc —\n"
+       << "                                байткод CTOS v1.1 (docs/ctos-bc-spec.md)\n"
        << "  --freestanding                сборка без CRT (только kernel32)\n"
        << "  --no-opt                      без оптимизатора\n"
        << "  --force                       собрать заново, даже если C++ не менялся\n"
@@ -667,7 +677,8 @@ int run_cxx(const std::vector<std::string>& argv, const std::string& log_path,
 int cmd_build(const std::vector<std::string>& files, const std::string& out,
               bool color, bool tiny, bool freestanding = false, bool optimize = true,
               const std::string& cxx = "", Target target = Target::Host,
-              bool force = false, std::string* built_exe = nullptr) {
+              bool force = false, std::string* built_exe = nullptr,
+              bool ctos_bc = false) {
     if (files.empty()) return 0;
     if (!out.empty() && files.size() > 1) {
         std::cerr << "kinic build: -o задаётся для одного входного файла\n";
@@ -691,6 +702,36 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         diags.render_all(std::cout, color);
         std::cout << "итог: сначала исправьте ошибки — собрать нельзя\n";
         return 1;
+    }
+
+    // M-2: бэкенд ctos-bc — свой генератор байткода, C++-путь пропускаем.
+    if (ctos_bc) {
+        if (freestanding) {
+            std::cerr << "kinic build: --backend ctos-bc и --freestanding "
+                         "несовместимы (ctos-bc уже без CRT)\n";
+            return 2;
+        }
+        std::vector<const kinii::Stmt*> roots;
+        for (kinii::FileId fid : driver.order()) roots.push_back(driver.ast_of(fid));
+        std::string bytes;
+        if (!kinii::generate_ctos(roots, diags, bytes)) {
+            diags.render_all(std::cout, color);
+            std::cout << "итог: бэкенд ctos-bc не собрал программу — .ctos не записан\n";
+            return 1;
+        }
+        std::string stem = kinii::stem_of(files[0]);
+        std::string ctos_path = out.empty() ? ("kinic_build/" + stem + ".ctos") : out;
+        std::filesystem::create_directories("kinic_build");
+        std::ofstream f(ctos_path, std::ios::binary);
+        if (!f) {
+            std::cerr << "kinic build: не могу создать " << ctos_path << "\n";
+            return 2;
+        }
+        f << bytes;
+        std::cout << "ctos-bc: собран " << ctos_path << " (" << bytes.size()
+                  << " байт, v1.1 + CRC) — запуск: python ctos_vm.py "
+                  << ctos_path << "\n";
+        return 0;
     }
 
     // Барьер ДО оптимизации (O-4.2; начался как freestanding-барьер):
@@ -1130,6 +1171,7 @@ int main(int argc, char** argv) {
         bool no_opt = false;
         bool force = false;
         Target target = Target::Host;
+        bool ctos_bc = false;
         std::string cxx;
         std::vector<std::string> files;
         for (size_t i = 1; i < positional.size(); ++i) {
@@ -1151,6 +1193,12 @@ int main(int argc, char** argv) {
                               << "' (подходит: host, win, linux)\n";
                     return 2;
                 }
+            } else if (positional[i] == "--backend" && i + 1 < positional.size()) {
+                if (!parse_backend(positional[++i], ctos_bc)) {
+                    std::cerr << "kinic build: неизвестный бэкенд '" << positional[i]
+                              << "' (подходит: cpp, ctos-bc)\n";
+                    return 2;
+                }
             } else {
                 files.push_back(positional[i]);
             }
@@ -1169,7 +1217,7 @@ int main(int argc, char** argv) {
                     std::vector<std::string> one = prefixed(dir, pr.lib);
                     one.push_back(e);
                     int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt, cxx,
-                                       target, force);
+                                       target, force, nullptr, ctos_bc);
                     if (rc != 0) return rc;
                 }
                 return 0;
@@ -1184,7 +1232,8 @@ int main(int argc, char** argv) {
             std::cerr << "kinic build: укажите хотя бы один файл\n";
             return 2;
         }
-        return cmd_build(files, out, color, tiny, freestanding, !no_opt, cxx, target, force);
+        return cmd_build(files, out, color, tiny, freestanding, !no_opt, cxx, target, force,
+                         nullptr, ctos_bc);
     }
 
     if (cmd == "run") {
@@ -1204,6 +1253,10 @@ int main(int argc, char** argv) {
             else if (a == "--no-opt") no_opt = true;
             else if (a == "--force") force = true;
             else if (a == "--cxx" && i + 1 < positional.size()) cxx = positional[++i];
+            else if (a == "--backend") {
+                std::cerr << "kinic run: --backend не нужен — run всегда собирает натив (cpp); для байткода — kinic build --backend ctos-bc\n";
+                return 2;
+            }
             else if (a == "--target") {
                 std::cerr << "kinic run: --target не нужен — run всегда собирает под хост\n";
                 return 2;

@@ -117,6 +117,27 @@ diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1
 
+# M-2.3: ctos-bc — золотой байтовый вектор bootlog-минимума (байт-в-байт)
+if want "bootlog_bc"; then
+  if "$KINIC" build tests/probes/bootlog_bc.vc --backend ctos-bc -o "$WORK/bootlog_bc.ctos" >/dev/null 2>&1 &&
+     cmp -s "$WORK/bootlog_bc.ctos" tests/expected/bootlog_bc.ctos; then
+    ok "bootlog_bc (ctos-bc золотой вектор)"
+  else
+    bad "bootlog_bc (ctos-bc: сборка или байты разошлись с эталоном)"
+  fi
+fi
+# M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
+if want "ctos_mul_unsupported"; then
+  rm -f "$WORK/bad.ctos"
+  if "$KINIC" build tests/probes/ctos_mul_unsupported.vc --backend ctos-bc -o "$WORK/bad.ctos" >/dev/null 2>&1; then
+    bad "ctos_mul_unsupported (должен отказывать K3001, а собрал)"
+  elif [ -e "$WORK/bad.ctos" ]; then
+    bad "ctos_mul_unsupported (отказ, но файл записан)"
+  else
+    ok "ctos_mul_unsupported (честный K3001 без файла)"
+  fi
+fi
+
 # L-12: гонка в isolate — предупреждение K2026, check при этом успешен (exit 0)
 if want "isolate_race_warn"; then
   out="$("$KINIC" check tests/probes/isolate_race_warn.vc 2>&1)"; ec=$?

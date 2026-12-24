@@ -133,6 +133,25 @@ try {
     DiagExpect 'broken_channel_type' 'K2003' 1
     DiagExpect 'broken_channel_copy' 'K2003' 1
 
+    # M-2.3: ctos-bc — золотой байтовый вектор bootlog-минимума (байт-в-байт)
+    if (Want 'bootlog_bc') {
+        $outCtos = Join-Path $WORK 'bootlog_bc.ctos'
+        & $KINIC build 'tests/probes/bootlog_bc.vc' --backend ctos-bc -o $outCtos | Out-Null
+        $got = (Get-FileHash $outCtos -Algorithm SHA256).Hash
+        $exp = (Get-FileHash 'tests/expected/bootlog_bc.ctos' -Algorithm SHA256).Hash
+        if ($got -eq $exp) { Ok 'bootlog_bc (ctos-bc золотой вектор)' }
+        else { Bad 'bootlog_bc (ctos-bc: байты разошлись с эталоном)' }
+    }
+    # M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
+    if (Want 'ctos_mul_unsupported') {
+        $badCtos = Join-Path $WORK 'bad.ctos'
+        if (Test-Path $badCtos) { Remove-Item $badCtos }
+        & $KINIC build 'tests/probes/ctos_mul_unsupported.vc' --backend ctos-bc -o $badCtos | Out-Null
+        if ($LASTEXITCODE -eq 0) { Bad 'ctos_mul_unsupported (должен отказывать K3001, а собрал)' }
+        elseif (Test-Path $badCtos) { Bad 'ctos_mul_unsupported (отказ, но файл записан)' }
+        else { Ok 'ctos_mul_unsupported (честный K3001 без файла)' }
+    }
+
     # L-12: гонка в isolate — предупреждение K2026, check при этом успешен (exit 0)
     if (Want 'isolate_race_warn') {
         $out = (& $KINIC check 'tests/probes/isolate_race_warn.vc' 2>&1 | Out-String)

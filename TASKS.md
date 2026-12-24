@@ -496,29 +496,29 @@
 # ФАЗА M — MiniOS: один язык, байткод-бэкенд
 
 ### M-1 Контракт байткода CTOS
-- [ ] M-1.1 Документ `docs/ctos-bc-spec.md`: заголовок v1.1, CRC, опкоды, acc-модель, память 32-бит (acceptance: файл; сверен с codegen.py и ctos_vm.py построчно)
-- [ ] M-1.2 Таблица опкодов = единый источник (acceptance: расхождений Python/C/док нет)
+- [x] M-1.1 Документ `docs/ctos-bc-spec.md`: заголовок v1.1, CRC, опкоды, acc-модель, память 32-бит (acceptance: файл; сверен с codegen.py и ctos_vm.py построчно)
+- [x] M-1.2 Таблица опкодов = единый источник (acceptance: расхождений Python/C/док нет)
 
 ### M-2 Бэкенд ctos-bc в kinic
-- [ ] M-2.1 IR→байткод подмножества: числа, глобалы, fn-аналог run, if/else (acceptance: hello-программа → .ctos)
-- [ ] M-2.2 `sys.io`-аналог out_cell/log_cell (acceptance: VM-трасса содержит ожидаемые записи)
-- [ ] M-2.3 Bootlog-минимум на KINII через ctos-bc (acceptance: трасса совпадает с эталоном M-3)
+- [x] M-2.1 IR→байткод подмножества: числа, глобалы, fn-аналог run, if/else (acceptance: hello-программа → .ctos)
+- [x] M-2.2 `sys.io`-аналог out_cell/log_cell (acceptance: VM-трасса содержит ожидаемые записи)
+- [x] M-2.3 Bootlog-минимум на KINII через ctos-bc (acceptance: трасса совпадает с эталоном M-3)
 
 ### M-3 Векторы тестов VM
-- [ ] M-3.1 Набор «байткод → трасса» из существующих сценариев (acceptance: векторы в репо MiniOS)
-- [ ] M-3.2 Прогон Python VM и C native_rt, побайтовый diff трасс (acceptance: один скрипт, diff пуст)
+- [ ] M-3.1 Набор «байткод → трасса» из существующих сценариев (acceptance: векторы в репо MiniOS) (векторы живут в MiniOS; здесь — золотой bootlog_bc.ctos)
+- [ ] M-3.2 Прогон Python VM и C native_rt, побайтовый diff трасс (acceptance: один скрипт, diff пуст) (локально сверено с настоящим ctos_vm.py; скрипт+векторы — в MiniOS)
 
 ### M-4 Python-компилятор стадии-0 — эталон, не развитие
-- [ ] M-4.1 Пометить в MiniOS README: frozen reference (acceptance: штамп в репо)
-- [ ] M-4.2 Его lexer/parser покрыты векторами M-3 (acceptance: иначе исчезнет эталон)
+- [ ] M-4.1 Пометить в MiniOS README: frozen reference (acceptance: штамп в репо) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-4.2 Его lexer/parser покрыты векторами M-3 (acceptance: иначе исчезнет эталон) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
 
 ### M-5 Расширения без коллизий
-- [ ] M-5.1 `.ctos` в MiniOS = только байткод (acceptance: текстовых .ctos нет; deps: APPS по файлам)
-- [ ] M-5.2 Текстовый kernel.ctos/memory.ctos переименовать при порте (acceptance: A-8)
+- [ ] M-5.1 `.ctos` в MiniOS = только байткод (acceptance: текстовых .ctos нет; deps: APPS по файлам) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-5.2 Текстовый kernel.ctos/memory.ctos переименовать при порте (acceptance: A-8) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
 
 ### M-6 Сборка MiniOS одной командой
-- [ ] M-6.1 `build_all` в MiniOS: все .kt→.ctos + регресс VM (acceptance: клон→команда→зелёно)
-- [ ] M-6.2 Скриптов-коммит-сообщений «регресс N/N» без артефактов больше нет (acceptance: журнал прогона из команды)
+- [ ] M-6.1 `build_all` в MiniOS: все .kt→.ctos + регресс VM (acceptance: клон→команда→зелёно) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-6.2 Скриптов-коммит-сообщений «регресс N/N» без артефактов больше нет (acceptance: журнал прогона из команды) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
 
 # ФАЗА N — Freestanding и нативный путь
 
