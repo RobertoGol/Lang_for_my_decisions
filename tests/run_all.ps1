@@ -163,16 +163,21 @@ try {
     if ($p -and $rc -eq 4 -and $out -match 'before' -and $out -notmatch 'after') { Ok 'sys_exit_probe (exit 4)' } else { Bad "sys_exit_probe (exit 4: rc=$rc)" }
 
     # E-7: fmt идемпотентен; битый ввод — отказ ≠0, файл не трогаем
+    # (Start-Process с редиректом в файлы: байт-в-байт, без кодировочных игр pwsh)
     $fmtOk = $true
     $fmtFiles = @(Get-ChildItem examples -Filter *.vc) + @(Get-ChildItem tests/probes -Filter *.vc)
     foreach ($f in $fmtFiles) {
         if ($f.Name -like 'broken*') { continue }
-        $o1 = (& $KINIC fmt $f.FullName 2>$null | Out-String)
-        if ($LASTEXITCODE -ne 0) { $fmtOk = $false; Bad "fmt (parse fail: $($f.Name))"; break }
+        $o1file = Join-Path $WORK 'fmt1.out'
+        $o2file = Join-Path $WORK 'fmt2.out'
         $tmpF = Join-Path $WORK 'fmt1.vc'
-        [IO.File]::WriteAllText($tmpF, $o1)
-        $o2 = (& $KINIC fmt $tmpF 2>$null | Out-String)
-        if ($LASTEXITCODE -ne 0 -or $o1.TrimEnd() -cne $o2.TrimEnd()) { $fmtOk = $false; Bad "fmt (not idempotent: $($f.Name))"; break }
+        $errF = Join-Path $WORK 'fmt.err'
+        $pr = Start-Process -FilePath $KINIC -ArgumentList @('fmt', $f.FullName) -RedirectStandardOutput $o1file -RedirectStandardError $errF -Wait -PassThru -NoNewWindow
+        if ($pr.ExitCode -ne 0) { $fmtOk = $false; Bad "fmt (parse fail: $($f.Name))"; break }
+        Copy-Item $o1file $tmpF -Force
+        $pr = Start-Process -FilePath $KINIC -ArgumentList @('fmt', $tmpF) -RedirectStandardOutput $o2file -RedirectStandardError $errF -Wait -PassThru -NoNewWindow
+        if ($pr.ExitCode -ne 0) { $fmtOk = $false; Bad "fmt (second fail: $($f.Name))"; break }
+        if ((Get-FileHash $o1file).Hash -ne (Get-FileHash $o2file).Hash) { $fmtOk = $false; Bad "fmt (not idempotent: $($f.Name))"; break }
     }
     if ($fmtOk) { Ok 'fmt (idempotent)' }
     $brokenCopy = Join-Path $WORK 'fmt_broken.vc'
