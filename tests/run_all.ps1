@@ -55,7 +55,7 @@ try {
         $n = $_.BaseName
         if (Test-Path "tests/expected/$n.out") { Run-Exact $_.FullName $n }
     }
-    foreach ($n in 'demo', 'sem_check', 'pipe_demo', 'kir_test', 'opt_demo') {
+    foreach ($n in 'demo', 'sem_check', 'pipe_demo', 'kir_test', 'opt_demo', 'priv_pub_demo') {
         Run-Exact "examples/$n.vc" $n
     }
 
@@ -87,6 +87,9 @@ try {
         if ($LASTEXITCODE -eq 0) { Bad "$($_.BaseName) (должен падать, а проходит)" }
         else { Ok "$($_.BaseName) (негатив)" }
     }
+
+    & $KINIC check examples/priv_caller.vc examples/priv_fixture.ctos | Out-Null
+    if ($LASTEXITCODE -eq 0) { Bad 'priv_call (должен падать K2022, а проходит)' } else { Ok 'priv_call (негатив)' }
 
     Write-Host '--- known-failures (H-5, на exit code не влияют) ---'
     Get-ChildItem 'tests/probes/knownfail/*.vc' | ForEach-Object {

@@ -127,12 +127,12 @@ FileId Driver::compile(const std::string& raw_path, const Span& at_import) {
 }
 
 void Driver::finalize() {
-    // Проход 1 (тихий): собираем таблицы символов всех файлов в res.global,
-    // чтобы ссылки между файлами проверялись с полными знаниями.
+    // Проход 1 (тихий, ТОЛЬКО СБОР — T-7): верхнеуровневые объявления
+    // всех файлов (типы и fn-сигнатуры) в res.global ДО проверки тел.
     dg_.set_quiet(true);
     for (FileId fid : order_) {
         const Unit& u = units_[fid];
-        run_sema(fid, u.ast, dg_, res_);
+        run_sema(fid, u.ast, dg_, res_, true);
     }
     dg_.set_quiet(false);
 

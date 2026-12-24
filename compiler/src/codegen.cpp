@@ -1080,7 +1080,10 @@ void CodeGen::define_globals(Stmt* root) {
 }
 
 // Печать одной функции верхнего уровня.
-void CodeGen::emit_fn(Stmt* s) {
+// G-3: сигнатура функции одной строкой — используется и для прототипа
+// (перед телами), и для определения. Регистрация map-параметров — здесь,
+// чтобы прототипный проход ничего не терял.
+std::string CodeGen::fn_signature(Stmt* s) {
     std::vector<std::string> params;
     for (const auto& p : s->params) {
         std::string pt = p.type ? type_str(p.type.get()) : "auto";
@@ -1090,16 +1093,40 @@ void CodeGen::emit_fn(Stmt* s) {
                                 type_str(p.type->val.get());
     }
     std::string ret = s->ret ? type_str(s->ret.get()) : "void";
+    return ret + " " + s->name + "(" + join_comma(params) + ")";
+}
+
+// Печать одной функции верхнего уровня.
+void CodeGen::emit_fn(Stmt* s) {
     line("");
-    line(ret + " " + s->name + "(" + join_comma(params) + ") {");
+    line(fn_signature(s) + " {");
     ind_++;
     if (s->block) gen_body(s->block->body);
     ind_--;
     line("}");
 }
 
+
 void CodeGen::define_fns(Stmt* root) {
     if (!root) return;
+    // G-3: прототипы всех функций ДО тел — вызов объявленной ниже функции
+    // и взаимная рекурсия не упираются в g++ «was not declared in this scope».
+    {
+        std::set<std::string> protos;
+        for (const auto& s : root->body) {
+            if (!s) continue;
+            if (s->kind == Stmt::FnDecl) {
+                if (protos.insert(s->name).second)
+                    line(fn_signature(s.get()) + ";");
+            } else if ((s->kind == Stmt::NodeDecl ||
+                        s->kind == Stmt::IsolateDecl) && s->block) {
+                for (const auto& inner : s->block->body)
+                    if (inner && inner->kind == Stmt::FnDecl &&
+                        protos.insert(inner->name).second)
+                        line(fn_signature(inner.get()) + ";");
+            }
+        }
+    }
     for (const auto& s : root->body) {
         if (!s) continue;
 

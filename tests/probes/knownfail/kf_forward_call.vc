@@ -1,3 +1,0 @@
-// expect-mode: run-exact 42
-app_entry { print(f()); }
-fn f() -> u32 { return 42; }

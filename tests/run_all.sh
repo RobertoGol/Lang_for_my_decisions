@@ -35,7 +35,7 @@ for f in tests/probes/*.vc; do
   n="$(basename "$f" .vc)"
   [ -f "tests/expected/$n.out" ] && run_exact "$f" "$n"
 done
-for n in demo sem_check pipe_demo kir_test opt_demo; do
+for n in demo sem_check pipe_demo kir_test opt_demo priv_pub_demo; do
   run_exact "examples/$n.vc" "$n"
 done
 
@@ -64,6 +64,11 @@ for f in tests/probes/broken_*.vc; do
     bad "$n (должен падать, а проходит)"
   else ok "$n (негатив)"; fi
 done
+
+# priv из чужого файла (T-11.1): вызов обязан падать K2022 даже с import.
+if "$KINIC" check examples/priv_caller.vc examples/priv_fixture.ctos >/dev/null 2>&1; then
+  bad "priv_call (должен падать K2022, а проходит)"
+else ok "priv_call (негатив)"; fi
 
 # --- known-failures (H-5): пробы AUDIT, ещё сломаны. НЕ влияют на exit code:
 # секция честно печатает, что именно ещё не работает; после фаз T/O пробы

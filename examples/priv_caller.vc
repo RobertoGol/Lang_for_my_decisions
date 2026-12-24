@@ -1,0 +1,3 @@
+// Негатив T-11.1: вызов priv fn из чужого файла (K2022), несмотря на import.
+import "priv_fixture.ctos";
+app_entry { print(secret()); }

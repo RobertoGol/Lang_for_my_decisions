@@ -25,6 +25,7 @@ struct Symbol {
     TypePtr type;
     bool is_const = false;
     bool is_pub = false;
+    bool is_priv = false;    // priv: виден только своему файлу (T-11)
     bool is_node = false;    // объявлен через node (подсказки LSP/кодоген)
     bool is_isolate = false; // объявлен через isolate
     bool used = false;       // пригодится оптимизатору (мёртвый код)
@@ -64,7 +65,10 @@ struct SemaResult {
     size_t unknown_symbols = 0;
 };
 
-// Полный семантический проход по одному файлу (диагностики уходят в dg).
-void run_sema(FileId fid, const StmtP& ast, DiagnosticEngine& dg, SemaResult& res);
+// Семантический проход по одному файлу (диагностики уходят в dg).
+// collect_only=true — фаза сбора T-7: только верхнеуровневые объявления
+// (типы и fn-сигнатуры) в top_decls/global, тела не проверяются.
+void run_sema(FileId fid, const StmtP& ast, DiagnosticEngine& dg, SemaResult& res,
+              bool collect_only = false);
 
 } // namespace kinii

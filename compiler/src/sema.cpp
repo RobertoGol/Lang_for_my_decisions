@@ -68,20 +68,58 @@ size_t lev(const std::string& a, const std::string& b) {    const size_t n = a.s
 
 // Имена, приходящие «из платформы» — не требуют объявления в коде.
 bool is_known_root(const std::string& name) {
-    static const std::set<std::string> roots = {
-        "sys", "host", "console", "mem", "net", "hw", "telemetry", "sql", "env",
-        "hash", "fwr", "compiler", "bridge", "logic",
-        "print", "range", "len",
-    };
+    // T-12.2/T-12.3: только реально реализованные модули. Фантазийные
+    // корни (net/hw/mem/telemetry/fwr/...) и нереализованный range честно
+    // получают K2002 в семантике, а не молчаливый проход до K3001 бэкенда.
+    static const std::set<std::string> roots = {"sys", "console", "print", "len"};
     return roots.count(name) != 0;
+}
+
+// T-12.1: сигнатуры реализованных системных вызовов — ОДНО место на всю
+// семантику: число аргументов, тип первого аргумента (если проверяется),
+// тип возврата. Вызовы вне таблицы бэкенд честно отвергает K3001.
+struct SysSig {
+    const char* path;
+    int min_args;
+    int max_args;
+    TypePtr ret; // nullptr = void
+    TypePtr arg0; // nullptr = первый аргумент по типу не проверяем
+};
+
+const SysSig* find_sys_sig(const std::string& path) {
+    static const std::vector<SysSig> table = {
+        {"sys.exit", 1, 1, nullptr, type_int(32, "u32")},
+        {"sys.time.now", 0, 0, type_int(64, "u64"), nullptr},
+        {"sys.rnd.next", 1, 1, type_int(32, "u32"), type_int(32, "u32")},
+        {"console.print", 1, 1, nullptr, nullptr},
+        {"console.read_input", 0, 1, type_string(), type_string()},
+        {"console.read_line", 0, 1, type_string(), type_string()},
+    };
+    for (const auto& s : table)
+        if (path == s.path) return &s;
+    return nullptr;
 }
 
 class SemaVisitor {
 public:
-    SemaVisitor(DiagnosticEngine& dg, FileId fid, FileSema& out, SemaResult& res)
-        : dg_(dg), fid_(fid), out_(out), res_(res) {}
+    SemaVisitor(DiagnosticEngine& dg, FileId fid, FileSema& out, SemaResult& res,
+                bool collect_only = false)
+        : dg_(dg), fid_(fid), out_(out), res_(res), collect_only_(collect_only) {}
 
-    void walk(const StmtP& prog) { walk_stmt(prog.get()); }
+    void walk(const StmtP& prog) {
+        if (collect_only_) { collect_top(prog.get()); return; }
+        // T-7 фаза тел: сеем корневой скоуп объявлениями этого файла из
+        // фазы сбора (out_.top_decls заполнил collect-проход драйвера) —
+        // вызов функции объявленной ниже и взаимная рекурсия разрешаются
+        // по всему проекту до проверки любого тела.
+        push_scope();
+        seeded_ = !out_.top_decls.empty();
+        if (seeded_)
+            for (const auto& kv : out_.top_decls)
+                cur()->syms[kv.first] = kv.second;
+        walk_stmt(prog.get());
+        pop_scope();
+    }
 
 private:
     DiagnosticEngine& dg_;
@@ -104,6 +142,8 @@ private:
     };
     FnCtx fn_ctx_{};
     bool in_fn_ = false;
+    bool collect_only_ = false; // фаза сбора T-7: без тел
+    bool seeded_ = false;       // корневой скоуп посеян из фазы сбора (T-7)
 
     Scope* cur() { return scopes_.back().get(); }
 
@@ -185,6 +225,128 @@ private:
             .emit();
     }
 
+    // Регистрация объявлений (T-7): одни хелперы работают и в фазе сбора
+    // (collect_top), и в фазе тел (walk_stmt) — расхождения между фазами
+    // по построению невозможны.
+
+    Symbol register_struct(const Stmt* st) {
+        TypePtr st_t = type_struct(st->name);
+        for (const auto& f : st->fields)
+            st_t->fields.push_back({f.name, resolve_type(f.type.get())});
+        structs_[st->name] = st_t;
+        Symbol s;
+        s.kind = Symbol::Struct;
+        s.name = st->name;
+        s.type = st_t;
+        s.is_pub = st->is_pub;
+        s.is_priv = st->is_priv;
+        s.file = fid_;
+        s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
+        declare(s);
+        for (const auto& f : st->fields) {
+            Symbol fs;
+            fs.kind = Symbol::Field;
+            fs.name = st->name + "." + f.name;
+            fs.type = resolve_type(f.type.get());
+            fs.file = fid_;
+            fs.span = f.span;
+            declare(fs);
+        }
+        return s;
+    }
+
+    Symbol register_enum(const Stmt* st) {
+        Symbol s;
+        s.kind = Symbol::Enum;
+        s.name = st->name;
+        s.type = type_enum(st->name);
+        s.enum_items = st->enum_items;
+        s.is_pub = st->is_pub;
+        s.is_priv = st->is_priv;
+        s.file = fid_;
+        s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
+        declare(s);
+        return s;
+    }
+
+    Symbol register_fn(const Stmt* st) {
+        Symbol s;
+        s.kind = Symbol::Fn;
+        s.name = st->name;
+        std::vector<TypePtr> params_t;
+        for (const auto& pr : st->params)
+            params_t.push_back(resolve_type(pr.type.get()));
+        s.type = type_fn(params_t,
+                         st->ret ? resolve_type(st->ret.get()) : type_void());
+        s.is_pub = st->is_pub;
+        s.is_priv = st->is_priv;
+        s.file = fid_;
+        s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
+        declare(s);
+        return s;
+    }
+
+    Symbol register_node(const Stmt* st) {
+        Symbol s;
+        s.kind = Symbol::Struct;
+        s.name = st->name;
+        s.type = type_struct(st->name);
+        s.is_node = (st->kind == Stmt::NodeDecl);
+        s.is_isolate = (st->kind == Stmt::IsolateDecl);
+        s.is_pub = st->is_pub;
+        s.is_priv = st->is_priv;
+        s.file = fid_;
+        s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
+        declare(s);
+        return s;
+    }
+
+    // Функции узла — функции проекта: поднимаем на верхний уровень
+    // (кодогенерация делает то же самое — честная пара).
+    void register_node_fns(const Stmt* st) {
+        if (!st->block) return;
+        for (const auto& inner : st->block->body) {
+            if (!inner || inner->kind != Stmt::FnDecl) continue;
+            register_fn(inner.get()); // дотянется и этот файл, и весь проект
+        }
+    }
+
+    // T-7 фаза сбора: верхнеуровневые объявления файла — без тел.
+    void collect_top(const Stmt* prog) {
+        if (!prog || prog->kind != Stmt::Block) return;
+        push_scope();
+        for (const auto& stp : prog->body) {
+            const Stmt* st = stp.get();
+            if (!st) continue;
+            switch (st->kind) {
+                case Stmt::StructDecl: register_struct(st); break;
+                case Stmt::EnumDecl: register_enum(st); break;
+                case Stmt::FnDecl: register_fn(st); break;
+                case Stmt::NodeDecl:
+                case Stmt::IsolateDecl:
+                    register_node(st);
+                    register_node_fns(st);
+                    break;
+                case Stmt::Let:
+                case Stmt::Const: {
+                    // Имя и заявленный тип; выведенный подтянет фаза тел.
+                    Symbol s;
+                    s.kind = (st->kind == Stmt::Const) ? Symbol::Const : Symbol::Var;
+                    s.name = st->name;
+                    s.type = st->type ? resolve_type(st->type.get()) : type_unknown();
+                    s.is_const = (st->kind == Stmt::Const);
+                    s.file = fid_;
+                    s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
+                    declare(s);
+                    break;
+                }
+                default:
+                    break; // AppEntry/Import: тела проверяются в фазе тел
+            }
+        }
+        pop_scope();
+    }
+
     void declare(const Symbol& s) {
         auto& syms = cur()->syms;
         auto it = syms.find(s.name);
@@ -197,7 +359,7 @@ private:
             return;
         }
         syms[s.name] = s;
-        if (scopes_.size() == 1) out_.top_decls[s.name] = s; // видно другим файлам
+        if (scopes_.size() == (seeded_ ? 2u : 1u)) out_.top_decls[s.name] = s; // видно другим файлам
     }
 
     void reference(const std::string& name, const Span& sp) {
@@ -207,6 +369,20 @@ private:
         // Поиск в других файлах проекта.
         Symbol* gsym = find_global(name);
         if (gsym) {
+            if (gsym->is_priv) {
+                // T-11.1: priv виден только своему файлу — импорт не помогает.
+                std::string other;
+                if (gsym->file < res_.files.size()) other = res_.files[gsym->file].path;
+                auto b = dg_.error("K2022",
+                                   "имя '" + name + "' объявлено в файле " + other +
+                                       " как priv — оно видно только в том файле",
+                                   sp);
+                b.label(gsym->span, "'" + name + "' объявлен priv в другом файле");
+                b.hint("уберите priv (сделайте объявление pub) или перенесите использование в тот же файл");
+                b.emit();
+                gsym->used = true;
+                return;
+            }
             if (is_imported(gsym->file) || res_.project_wide) {
                 gsym->used = true; // пригодится оптимизатору
                 return;            // имя из другого файла проекта — корректно
@@ -365,12 +541,8 @@ private:
                     if (callee->text == "len") return type_int(32, "u32");
                     return type_unknown();
                 }
-                const std::string path = dotted_path(callee);
-                if (path == "console.read_input" || path == "console.read_line")
-                    return type_string();
-                if (path == "sys.time.now") return type_int(64, "u64");
-                if (path == "sys.rnd.next") return type_int(32, "u32");
-                if (path == "sys.exit") return type_void();
+                if (const SysSig* sig = find_sys_sig(dotted_path(callee)))
+                    return sig->ret ? sig->ret : type_void();
                 return type_unknown();
             }
             case Expr::Index: {
@@ -549,19 +721,8 @@ private:
                 break;
             }
             case Stmt::FnDecl: {
-                Symbol s;
-                s.kind = Symbol::Fn;
-                s.name = st->name;
-                std::vector<TypePtr> params_t;
-                for (const auto& pr : st->params)
-                    params_t.push_back(resolve_type(pr.type.get()));
-                const TypePtr ret_t =
-                    st->ret ? resolve_type(st->ret.get()) : type_void();
-                s.type = type_fn(params_t, ret_t);
-                s.is_pub = st->is_pub;
-                s.file = fid_;
-                s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
-                declare(s);
+                Symbol s = register_fn(st);
+                const TypePtr ret_t = s.type->fn_ret;
 
                 push_scope();
                 for (const auto& pr : st->params) {
@@ -603,50 +764,16 @@ private:
                 break;
             }
             case Stmt::StructDecl: {
-                TypePtr st_t = type_struct(st->name);
-                for (const auto& f : st->fields)
-                    st_t->fields.push_back({f.name, resolve_type(f.type.get())});
-                structs_[st->name] = st_t;
-                Symbol s;
-                s.kind = Symbol::Struct;
-                s.name = st->name;
-                s.type = st_t;
-                s.file = fid_;
-                s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
-                declare(s);
-                for (const auto& f : st->fields) {
-                    Symbol fs;
-                    fs.kind = Symbol::Field;
-                    fs.name = st->name + "." + f.name;
-                    fs.type = resolve_type(f.type.get());
-                    fs.file = fid_;
-                    fs.span = f.span;
-                    declare(fs);
-                }
+                register_struct(st);
                 break;
             }
             case Stmt::EnumDecl: {
-                Symbol s;
-                s.kind = Symbol::Enum;
-                s.name = st->name;
-                s.type = type_enum(st->name);
-                s.enum_items = st->enum_items;
-                s.file = fid_;
-                s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
-                declare(s);
+                register_enum(st);
                 break;
             }
             case Stmt::NodeDecl:
             case Stmt::IsolateDecl: {
-                Symbol s;
-                s.kind = Symbol::Struct;
-                s.name = st->name;
-                s.type = type_struct(st->name);
-                s.is_node = (st->kind == Stmt::NodeDecl);
-                s.is_isolate = (st->kind == Stmt::IsolateDecl);
-                s.file = fid_;
-                s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
-                declare(s);
+                Symbol s = register_node(st);
                 FnCtx saved_ctx = fn_ctx_;
                 bool saved_in_fn = in_fn_;
                 fn_ctx_.name = st->name;
@@ -661,25 +788,7 @@ private:
                 in_fn_ = saved_in_fn;
                 // Функции узла — функции проекта: поднимаем их на верхний уровень
                 // (кодогенерация делает то же самое — честная пара).
-                if (st->block) {
-                    for (const auto& inner : st->block->body) {
-                        if (!inner || inner->kind != Stmt::FnDecl) continue;
-                        Symbol f;
-                        f.kind = Symbol::Fn;
-                        f.name = inner->name;
-                        std::vector<TypePtr> params_t;
-                        for (const auto& pr : inner->params)
-                            params_t.push_back(resolve_type(pr.type.get()));
-                        f.type = type_fn(params_t,
-                                         inner->ret ? resolve_type(inner->ret.get())
-                                                    : type_void());
-                        f.is_pub = inner->is_pub;
-                        f.file = fid_;
-                        f.span = inner->name_span.file != kNoFile ? inner->name_span
-                                                                  : inner->span;
-                        declare(f); // до имени дотянется и этот файл, и весь проект
-                    }
-                }
+                register_node_fns(st);
                 break;
             }
             case Stmt::AppEntry: {
@@ -990,29 +1099,52 @@ private:
                                 .emit();
                         }
                     }
+                    // T-13.2: имя разрешилось не в функцию (переменная тенью
+                    // перекрыла fn) — вызов невозможен. Тень как значение
+                    // легальна; вызываемость — нет.
+                    if (s && s->kind != Symbol::Fn && s->kind != Symbol::Builtin) {
+                        const char* what = "не функцию";
+                        switch (s->kind) {
+                            case Symbol::Var: what = "переменную"; break;
+                            case Symbol::Const: what = "константу"; break;
+                            case Symbol::Param: what = "параметр"; break;
+                            case Symbol::Struct: what = "структуру"; break;
+                            case Symbol::Enum: what = "перечисление"; break;
+                            case Symbol::Field: what = "поле"; break;
+                            default: break;
+                        }
+                        auto b = dg_.error("K2023",
+                                           "имя '" + callee->text +
+                                               "' разрешилось в " + what +
+                                               ", а не в функцию — вызов невозможен",
+                                           callee->span);
+                        if (s->span.begin.line) b.label(s->span, "объявлено здесь");
+                        b.hint("если нужна функция с тем же именем — переименуйте переменную");
+                        b.emit();
+                    }
                 }
                 // Системные вызовы бэкенда: проверяем число аргументов честно.
                 if (callee->kind == Expr::Member) {
-                    std::string path = dotted_path(callee);
-                    size_t nargs = e->kids.size() - 1;
-                    auto wrong = [&](const std::string& want) {
-                        dg_.error("K2006",
-                                  "системный вызов '" + path + "' принимает " +
-                                      want + ", передано " + std::to_string(nargs),
-                                  e->span)
-                            .hint("сверьтесь со списком системных вызовов в SPEC.md")
-                            .emit();
-                    };
-                    if (path == "sys.exit" && nargs != 1)
-                        wrong("1 аргумент (код выхода)");
-                    else if (path == "sys.time.now" && nargs != 0)
-                        wrong("0 аргументов");
-                    else if (path == "sys.rnd.next" && nargs != 1)
-                        wrong("1 аргумент (верхняя граница)");
-                    else if ((path == "console.read_input" ||
-                              path == "console.read_line") &&
-                             nargs > 1)
-                        wrong("0–1 аргумент (необязательная подсказка)");
+                    const std::string path = dotted_path(callee);
+                    const size_t nargs = e->kids.size() - 1;
+                    if (const SysSig* sig = find_sys_sig(path)) {
+                        if ((int)nargs < sig->min_args ||
+                            (int)nargs > sig->max_args) {
+                            dg_.error("K2006",
+                                      "системный вызов '" + path + "' принимает " +
+                                          std::to_string(sig->min_args) + "–" +
+                                          std::to_string(sig->max_args) +
+                                          " аргумент(ов), передано " +
+                                          std::to_string(nargs),
+                                      e->span)
+                                .hint("сверьтесь со списком системных вызовов в SPEC.md")
+                                .emit();
+                        } else if (sig->arg0 && nargs >= 1) {
+                            check_expr_assignable(sig->arg0.get(),
+                                                  e->kids[1].get(),
+                                                  e->kids[1]->span);
+                        }
+                    }
                 }
                 for (size_t i = 1; i < e->kids.size(); ++i) walk_expr(e->kids[i].get());
                 break;
@@ -1299,11 +1431,12 @@ private:
 
 } // namespace
 
-void run_sema(FileId fid, const StmtP& ast, DiagnosticEngine& dg, SemaResult& res) {
+void run_sema(FileId fid, const StmtP& ast, DiagnosticEngine& dg, SemaResult& res,
+              bool collect_only) {
     if (res.files.size() <= fid) res.files.resize(fid + 1);
     FileSema& fs = res.files[fid];
     fs.file = fid;
-    SemaVisitor v(dg, fid, fs, res);
+    SemaVisitor v(dg, fid, fs, res, collect_only);
     v.walk(ast);
     // Верхнеуровневые объявления файла становятся видимыми всему проекту.
     for (const auto& kv : fs.top_decls) res.global.insert(kv);
