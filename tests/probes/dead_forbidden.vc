@@ -1,0 +1,4 @@
+app_entry {
+    if (false) { print("abc".len()); }
+    print("alive");
+}

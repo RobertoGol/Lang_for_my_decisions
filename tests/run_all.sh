@@ -27,8 +27,16 @@ run_exact() {
   (cd "$dir" && "$KINIC" build prog.vc -o prog >/dev/null 2>&1) \
     || { bad "$name (build)"; return; }
   local out; out="$("$dir/prog" 2>&1)" || { bad "$name (run)"; return; }
-  if [ "$out" = "$(cat "tests/expected/$name.out")" ]; then ok "$name"; else
+  if [ "$out" != "$(cat "tests/expected/$name.out")" ]; then
     bad "$name (output)"; echo "--- ожидается:"; cat "tests/expected/$name.out"; echo "--- получено:"; echo "$out"
+    return
+  fi
+  # O-4.1: сборка без оптимизатора (--no-opt) обязана дать тот же вывод
+  if (cd "$dir" && "$KINIC" build prog.vc -o prog_noopt --no-opt >/dev/null 2>&1) \
+     && [ "$("$dir/prog_noopt" 2>&1)" = "$out" ]; then
+    ok "$name"
+  else
+    bad "$name (opt-эквивалентность)"
   fi
 }
 for f in tests/probes/*.vc; do
@@ -102,38 +110,19 @@ build_expect() { # файл код
 }
 build_expect two_entries K3002
 build_expect no_entry K4005
+build_expect dead_forbidden K3004
 
-# --- known-failures (H-5): пробы AUDIT, ещё сломаны. НЕ влияют на exit code:
-# секция честно печатает, что именно ещё не работает; после фаз T/O пробы
-# переезжают в точные/негативные тесты (строка FIXED? — сигнал к переносу).
-KF_OPEN=0; KF_FIXED=0
-run_knownfail() {
-  local src="$1" name mode dir
-  name="$(basename "$src" .vc)"
-  mode="$(head -1 "$src" | sed -n 's|.*expect-mode:[[:space:]]*||p')"
-  case "$mode" in
-    check-fail)
-      if "$KINIC" check "$src" >/dev/null 2>&1; then
-        KF_OPEN=$((KF_OPEN+1)); echo "KNOWN-FAIL $name: check проходит, а должен падать (ждёт фазу T)"
-      else
-        KF_FIXED=$((KF_FIXED+1)); echo "FIXED?     $name: check теперь отклоняет — перенеси в broken_*"
-      fi ;;
-    run-exact*)
-      local marker="${mode#run-exact }"; marker="${marker#run-exact}"
-      marker="$(echo "$marker" | sed 's/^ *//')"
-      dir="$WORK/kf_$name"; mkdir -p "$dir"; cp examples/*.ctos "$dir"/ 2>/dev/null
-      cp "$src" "$dir/prog.vc"
-      if (cd "$dir" && "$KINIC" build prog.vc -o prog >/dev/null 2>&1) && \
-         "$dir/prog" 2>/dev/null | grep -qxF "$marker"; then
-        KF_FIXED=$((KF_FIXED+1)); echo "FIXED?     $name: печатает '$marker' — перенеси в точные тесты"
-      else
-        KF_OPEN=$((KF_OPEN+1)); echo "KNOWN-FAIL $name: не собирается или не печатает '$marker' (ждёт фазу T/O)"
-      fi ;;
-    *) echo "KNOWN-FAIL $name: нет expect-mode в первой строке" ;;
-  esac
-}
-for f in tests/probes/knownfail/*.vc; do run_knownfail "$f"; done
-echo "== known-failures: открыто=$KF_OPEN, ожидает переноса=$KF_FIXED (на PASS/FAIL не влияют) =="
+# O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
+opt_out="$("$KINIC" opt tests/probes/opt_dead_scope.vc 2>&1)" || true
+n_victim="$(printf '%s' "$opt_out" | grep -c "мёртвый код: 'victim'" || true)"
+if [ "$n_victim" = "1" ]; then
+  ok "opt_dead_scope (scope x1)"
+else
+  bad "opt_dead_scope (scope: ждали 1 удаление victim, получили $n_victim)"
+  printf '%s\n' "$opt_out" | head -5
+fi
+
+# known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты (opt_list_side/opt_struct_side)
 
 echo "== итог: PASS=$PASS FAIL=$FAIL =="
 [ "$FAIL" -eq 0 ]

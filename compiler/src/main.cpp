@@ -331,7 +331,7 @@ int cmd_opt(const std::vector<std::string>& files, bool color) {
 //   (K3001 на string/list/map/read/node). Линкуем: -nostdlib -lkernel32,
 //   вход — наша _start.
 int cmd_build(const std::vector<std::string>& files, const std::string& out,
-              bool color, bool tiny, bool freestanding = false) {
+              bool color, bool tiny, bool freestanding = false, bool optimize = true) {
     if (files.empty()) return 0;
     if (!out.empty() && files.size() > 1) {
         std::cerr << "kinic build: -o задаётся для одного входного файла\n";
@@ -357,27 +357,44 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         return 1;
     }
 
-    // Freestanding: K3001-шлагбаум ДО оптимизации — мёртвый код ещё не вырезан,
-    // поэтому запрещённое честно ловится даже из невыполняемых веток.
-    if (freestanding) {
+    // Барьер ДО оптимизации (O-4.2; начался как freestanding-барьер):
+    // полная генерация в никуда ловит бэкенд-ошибки (K3001/K3002/K3004)
+    // даже в мёртвых ветках — оптимизатор не должен молча «воскресить»
+    // отклоняемый бэкендом код, просто удалив его до генерации.
+    if (optimize) {
         std::ostringstream sink;
-        kinii::CodeGen cg_fs(diags, sink);
-        cg_fs.set_freestanding(true);
+        kinii::CodeGen cg_pre(diags, sink);
+        if (freestanding) cg_pre.set_freestanding(true);
         for (kinii::FileId fid : driver.order())
-            cg_fs.scan_features(driver.ast_of(fid));
-        if (diags.had_errors()) {
+            cg_pre.scan_features(driver.ast_of(fid));
+        cg_pre.begin();
+        for (kinii::FileId fid : driver.order())
+            cg_pre.declare_types(driver.ast_of(fid));
+        for (kinii::FileId fid : driver.order())
+            cg_pre.declare_fns(driver.ast_of(fid));
+        for (kinii::FileId fid : driver.order())
+            cg_pre.define_globals(driver.ast_of(fid));
+        cg_pre.snapshot_globals();
+        for (kinii::FileId fid : driver.order())
+            cg_pre.define_fns(driver.ast_of(fid));
+        for (kinii::FileId fid : entries)
+            cg_pre.define_entry(driver.ast_of(fid));
+        if (!cg_pre.ok() || diags.had_errors()) {
             diags.render_all(std::cout, color);
-            std::cout << "итог: freestanding запрещает использованное — "
-                         "сборки нет, как и должно быть\n";
+            std::cout << "итог: "
+                      << (freestanding
+                              ? "freestanding запрещает использованное — сборки нет, как и должно быть"
+                              : "бэкенд отклонил использованное (в т.ч. в мёртвом коде) — сборки нет")
+                      << "\n";
             return 1;
         }
-    }
 
-    // Оптимизация перед генерацией (правила те же, что у kinic opt).
-    kinii::OptReport opt;
-    for (kinii::FileId fid : driver.order())
-        if (kinii::Stmt* ast = driver.ast_of(fid))
-            kinii::optimize_file(ast, diags.file_path(fid), opt);
+        // Оптимизация перед генерацией (правила те же, что у kinic opt).
+        kinii::OptReport opt;
+        for (kinii::FileId fid : driver.order())
+            if (kinii::Stmt* ast = driver.ast_of(fid))
+                kinii::optimize_file(ast, diags.file_path(fid), opt);
+    }
 
     // Имя сборки берём у файла с app_entry (в проектах это всегда один входной файл).
     std::string stem;
@@ -588,6 +605,7 @@ int main(int argc, char** argv) {
         std::string out;
         bool tiny = false;
         bool freestanding = false;
+        bool no_opt = false;
         std::vector<std::string> files;
         for (size_t i = 1; i < positional.size(); ++i) {
             if (positional[i] == "-o" && i + 1 < positional.size()) {
@@ -596,6 +614,8 @@ int main(int argc, char** argv) {
                 tiny = true;
             } else if (positional[i] == "--freestanding") {
                 freestanding = true;
+            } else if (positional[i] == "--no-opt") {
+                no_opt = true;
             } else {
                 files.push_back(positional[i]);
             }
@@ -613,7 +633,7 @@ int main(int argc, char** argv) {
                 for (const auto& e : prefixed(dir, pr.entries)) {
                     std::vector<std::string> one = prefixed(dir, pr.lib);
                     one.push_back(e);
-                    int rc = cmd_build(one, this_out, color, tiny, freestanding);
+                    int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt);
                     if (rc != 0) return rc;
                 }
                 return 0;
@@ -628,7 +648,7 @@ int main(int argc, char** argv) {
             std::cerr << "kinic build: укажите хотя бы один файл\n";
             return 2;
         }
-        return cmd_build(files, out, color, tiny, freestanding);
+        return cmd_build(files, out, color, tiny, freestanding, !no_opt);
     }
 
     if (cmd == "fmt") {

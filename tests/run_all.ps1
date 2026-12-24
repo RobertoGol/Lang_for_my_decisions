@@ -11,7 +11,7 @@ $CXX = if ($env:CXX) { $env:CXX } else { 'g++' }
 $WORK = Join-Path ([System.IO.Path]::GetTempPath()) ("kinii_tests_" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $WORK | Out-Null
 $KINIC = Join-Path $WORK 'kinic.exe'
-$script:PASS = 0; $script:FAIL = 0; $script:KF_OPEN = 0; $script:KF_FIXED = 0
+$script:PASS = 0; $script:FAIL = 0
 
 function Ok  ($n) { $script:PASS++; Write-Host "ok   $n" }
 function Bad ($n) { $script:FAIL++; Write-Host "FAIL $n" }
@@ -44,7 +44,15 @@ try {
         $out = Invoke-Captured (Join-Path $dir 'prog.exe') $null
         if ($null -eq $out) { Bad "$name (run)"; return }
         $want = Norm (Get-Content "tests/expected/$name.out" -Raw)
-        if ($out -eq $want) { Ok $name }
+        if ($out -eq $want) {
+            # O-4.1: сборка без оптимизатора обязана дать тот же вывод
+            Push-Location $dir
+            & $KINIC build prog.vc -o prog_noopt --no-opt | Out-Null
+            $built2 = ($LASTEXITCODE -eq 0)
+            Pop-Location
+            $out2 = if ($built2) { Invoke-Captured (Join-Path $dir 'prog_noopt.exe') $null }
+            if ($built2 -and $out2 -eq $out) { Ok $name } else { Bad "$name (opt-эквивалентность)" }
+        }
         else {
             Bad "$name (output)"
             Write-Host '--- ожидается:'; Write-Host $want
@@ -119,43 +127,14 @@ try {
     }
     BuildExpect 'two_entries' 'K3002'
     BuildExpect 'no_entry' 'K4005'
+    BuildExpect 'dead_forbidden' 'K3004'
 
-    Write-Host '--- known-failures (H-5, на exit code не влияют) ---'
-    Get-ChildItem 'tests/probes/knownfail/*.vc' | ForEach-Object {
-        $name = $_.BaseName
-        $mode = ((Get-Content $_.FullName -TotalCount 1) -replace '.*expect-mode:\s*', '').Trim()
-        if ($mode -eq 'check-fail') {
-            & $KINIC check $_.FullName | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                $script:KF_OPEN++; Write-Host "KNOWN-FAIL $name`: check проходит, а должен падать (ждёт фазу T)"
-            } else {
-                $script:KF_FIXED++; Write-Host "FIXED?     $name`: check теперь отклоняет — перенеси в broken_*"
-            }
-        } elseif ($mode -like 'run-exact*') {
-            $marker = ($mode -replace '^run-exact\s*', '').Trim()
-            $dir = Join-Path $WORK "kf_$name"
-            New-Item -ItemType Directory -Path $dir | Out-Null
-            Copy-Item 'examples/*.ctos' $dir -ErrorAction SilentlyContinue
-            Copy-Item $_.FullName (Join-Path $dir 'prog.vc')
-            Push-Location $dir
-            & $KINIC build prog.vc -o prog | Out-Null
-            $built = ($LASTEXITCODE -eq 0)
-            Pop-Location
-            $hit = $false
-            if ($built) {
-                $lines = & (Join-Path $dir 'prog.exe') 2>$null
-                $hit = ($lines -contains $marker)
-            }
-            if ($hit) {
-                $script:KF_FIXED++; Write-Host "FIXED?     $name`: печатает '$marker' — перенеси в точные тесты"
-            } else {
-                $script:KF_OPEN++; Write-Host "KNOWN-FAIL $name`: не собирается или не печатает '$marker' (ждёт фазу T/O)"
-            }
-        } else {
-            Write-Host "KNOWN-FAIL $name`: нет expect-mode в первой строке"
-        }
-    }
-    Write-Host "== known-failures: открыто=$script:KF_OPEN, ожидает переноса=$script:KF_FIXED (на PASS/FAIL не влияют) =="
+    # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
+    $optOut = (& $KINIC opt tests/probes/opt_dead_scope.vc 2>&1 | Out-String)
+    $nVictim = ([regex]::Matches($optOut, [regex]::Escape("мёртвый код: 'victim'"))).Count
+    if ($nVictim -eq 1) { Ok 'opt_dead_scope (scope x1)' } else { Bad "opt_dead_scope (scope: ждали 1, получили $nVictim)" }
+
+    # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты
 
     Write-Host "== итог: PASS=$script:PASS FAIL=$script:FAIL =="
     if ($script:FAIL -eq 0) { exit 0 } else { exit 1 }

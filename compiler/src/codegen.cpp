@@ -1051,8 +1051,26 @@ void CodeGen::gen_stmt(Stmt* s) {
             break;
 
         case Stmt::ExprStmt:
-            if (s->kids.size() && s->kids[0])
-                line(gen_expr(s->kids[0].get()) + ";");
+            if (s->kids.size() && s->kids[0]) {
+                const Expr* e0 = s->kids[0].get();
+                // Голый литерал списка/словаря инструкцией: «{...};» в C++
+                // невалиден — оборачиваем в выводимый контейнер (CTAD),
+                // эффекты детей при этом сохраняются.
+                if (e0->kind == Expr::ListLit && !e0->kids.empty())
+                    line("std::vector" + gen_expr(e0) + ";");
+                else if (e0->kind == Expr::MapLit && !e0->kids.empty()) {
+                    // CTAD для unordered_map из пар типы не выводит —
+                    // честно вычисляем ключ/значение по очереди в блоке.
+                    line("{");
+                    ind_++;
+                    for (const auto& kid : e0->kids)
+                        if (kid) line("(void)(" + gen_expr(kid.get()) + ");");
+                    ind_--;
+                    line("}");
+                }
+                else
+                    line(gen_expr(e0) + ";");
+            }
             break;
 
         case Stmt::FnDecl:

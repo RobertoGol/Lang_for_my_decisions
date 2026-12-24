@@ -1,0 +1,11 @@
+fn f() -> u32 {
+    let victim = 5;
+    return 1;
+}
+
+fn g() -> u32 {
+    let victim = 6;
+    return victim;
+}
+
+app_entry { print(f() + g()); }

@@ -1,0 +1,7 @@
+app_entry {
+    let big: u64 = 4294967295 + 1;
+    print(big);
+    let x: u32 = 4294967295 + 1;
+    print(x);
+    print(10 / 2 - 8);
+}
