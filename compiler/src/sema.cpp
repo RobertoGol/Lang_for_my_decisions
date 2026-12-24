@@ -113,6 +113,11 @@ const SysSig* find_sys_sig(const std::string& path) {
         {"sys.fs.write", 2, 2, fs_result_type(), type_string()},
         {"sys.fs.append", 2, 2, fs_result_type(), type_string()},
         {"sys.fs.exists", 1, 1, type_bool(), type_string()},
+        // ST-2.4: VM-сисколлы стадии-1 (FILE_GET-поток) — только ctos-bc; в cpp — честный panic.
+        {"sys.call", 1, 1, type_int(32, "u32"), type_int(32, "u32")},
+        {"sys.stream_set", 1, 1, nullptr, type_int(32, "u32")},
+        {"sys.stream_word", 0, 0, type_int(32, "u32"), nullptr},
+        {"sys.eof", 0, 0, type_int(32, "u32"), nullptr},
     };
     for (const auto& s : table)
         if (path == s.path) return &s;

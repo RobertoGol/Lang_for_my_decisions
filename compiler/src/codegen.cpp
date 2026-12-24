@@ -327,6 +327,13 @@ void CodeGen::scan_features(const Stmt* root) {
             } // S-1
             else if (callee_path == "sys.sleep")
                 need_sleep_ = true; // S-8.1 (в freestanding — Sleep из kernel32)
+            else if (callee_path == "sys.call" || callee_path == "sys.stream_set" ||
+                     callee_path == "sys.stream_word" || callee_path == "sys.eof") {
+                need_panic_ = true; // ST-2.4: panic-заглушки в cpp; в ctos-bc — настоящие вызовы
+                if (freestanding_)
+                    forbid_fs("VM-сисколлы sys.call/sys.stream_* — они только в бэкенде ctos-bc (VM MiniOS)",
+                              e->span);
+            }
             else if (callee_path == "sys.fs.read" || callee_path == "sys.fs.write" ||
                      callee_path == "sys.fs.append" || callee_path == "sys.fs.exists") {
                 need_fs_ = true;
@@ -1123,6 +1130,22 @@ struct channel {
 };
 )RT";
     }
+    // ST-2.4: VM-сисколлы в cpp — честнее паниковать, чем молчать.
+    if (need_panic_) {
+    rt += R"RT([[noreturn]] inline uint32_t sys_call(uint32_t) {
+    panic_msg("sys.call доступен только в бэкенде ctos-bc (VM MiniOS)");
+}
+[[noreturn]] inline uint32_t stream_set(uint32_t) {
+    panic_msg("sys.stream_set доступен только в бэкенде ctos-bc (VM MiniOS)");
+}
+[[noreturn]] inline uint32_t stream_word() {
+    panic_msg("sys.stream_word доступен только в бэкенде ctos-bc (VM MiniOS)");
+}
+[[noreturn]] inline uint32_t stream_eof() {
+    panic_msg("sys.eof доступен только в бэкенде ctos-bc (VM MiniOS)");
+}
+)RT";
+    }
     if (need_to_int_) {
         rt += R"RT(inline int64_t to_int(const std::string& s) {
     // S-3.3: разбор до последнего символа; мусор — panic, не молчаливый 0.
@@ -1800,6 +1823,15 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     return "kn::fs_exists(" + join_comma(args) + ")";
                 if (path == "console.read_int")
                     return "kn::read_int(" + join_comma(args) + ")";
+                // ST-2.4: в cpp-бэкенде — честная panic-заглушка (prelude ниже).
+                if (path == "sys.call")
+                    return "kn::sys_call(" + join_comma(args) + ")";
+                if (path == "sys.stream_set")
+                    return "kn::stream_set(" + join_comma(args) + ")";
+                if (path == "sys.stream_word")
+                    return "kn::stream_word()";
+                if (path == "sys.eof")
+                    return "kn::stream_eof()";
 
                 if (!path.empty()) {
                     saw_error_ = true;

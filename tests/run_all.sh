@@ -146,6 +146,17 @@ if want "bootlog_bc"; then
     bad "bootlog_bc (ctos-bc: сборка или байты разошлись с эталоном)"
   fi
 fi
+# ST-2.4: ctos-bc списки и sys-поток — золотые векторы (поведение — VM MiniOS)
+for _p in ctos_list ctos_sys_stream; do
+  if want "$_p"; then
+    if "$KINIC" build "tests/probes/${_p}.vc" --backend ctos-bc -o "$WORK/${_p}.ctos" >/dev/null 2>&1 &&
+       cmp -s "$WORK/${_p}.ctos" "tests/expected/${_p}.ctos"; then
+      ok "${_p} (ctos-bc золотой вектор)"
+    else
+      bad "${_p} (ctos-bc: сборка или байты разошлись с эталоном)"
+    fi
+  fi
+done
 # M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
 if want "ctos_mul_unsupported"; then
   rm -f "$WORK/bad.ctos"

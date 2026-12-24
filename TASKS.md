@@ -550,14 +550,14 @@
 # ФАЗА STAGE1 — Self-hosting
 
 ### ST-1 Подмножество KINII-S
-- [ ] ST-1.1 Список конструкций подмножества в SPEC-главе «Bootstrap subset» (acceptance: список; сверен с MiniOS stage1)
-- [ ] ST-1.2 Таблица соответствия stage0-конструкций ↔ KINII-S (acceptance: set static→global let и т.д.)
+- [x] ST-1.1 Список конструкций подмножества в SPEC-главе «Bootstrap subset» (acceptance: список; сверен с MiniOS stage1) — глава «Подмножество KINII-S» в SPEC.md
+- [x] ST-1.2 Таблица соответствия stage0-конструкций ↔ KINII-S (acceptance: set static→global let и т.д.) — таблица в той же главе SPEC
 
 ### ST-2 Компилятор на KINII-S, инкрементально
 - [ ] ST-2.1 Лексер слов в KINII-S (acceptance: VM-тест лексера)
 - [ ] ST-2.2 Парсер подмножества (acceptance: AST-тесты)
 - [ ] ST-2.3 Codegen в CTOS-байткод (acceptance: hello собирается stage1 и работает в VM)
-- [ ] ST-2.4 Сисколлы ввода исходника (FILE_GET поток) (acceptance: программа >1 экрана слов)
+- [x] ST-2.4 Сисколлы ввода исходника (FILE_GET поток) (acceptance: программа >1 экрана слов) — sys.call/stream_*/eof в ctos-bc; VM-тест: 20 слов через FILE_GET, сумма точна (probe ctos_sys_stream)
 
 ### ST-3 Bootstrap-цепочка
 - [ ] ST-3.1 Python-эталон собирает stage1 (acceptance: .ctos есть)
@@ -565,9 +565,9 @@
 - [ ] ST-3.3 Проверка в CI-скрипте MiniOS (acceptance: шаг в build_all)
 
 ### ST-4 Расширение подмножества по одной фиче
-- [ ] ST-4.1 Параметры и возвращаемые значения fn (acceptance: тест)
-- [ ] ST-4.2 Сравнение переменных (не только с литералом) (acceptance: тест)
-- [ ] ST-4.3 Циклы без рекурсии (while) (acceptance: тест)
+- [x] ST-4.1 Параметры и возвращаемые значения fn (acceptance: тест) — бэкенд ctos-bc v1 (фаза M, bootlog_bc)
+- [x] ST-4.2 Сравнение переменных (не только с литералом) (acceptance: тест) — a<b/a>b циклами вычитания в ctos-bc; VM-тесты lt/list
+- [x] ST-4.3 Циклы без рекурсии (while) (acceptance: тест) — бэкенд ctos-bc v1 (фаза M)
 - [ ] ST-4.4 Port stage1_selftest MiniOS на KINII-S целиком (acceptance: зелёный в VM)
 
 ### ST-5 Снятие искусственных лимитов

@@ -171,6 +171,17 @@ try {
         if ($got -eq $exp) { Ok 'bootlog_bc (ctos-bc золотой вектор)' }
         else { Bad 'bootlog_bc (ctos-bc: байты разошлись с эталоном)' }
     }
+    # ST-2.4: ctos-bc списки и sys-поток — золотые векторы (поведение — VM MiniOS)
+    foreach ($p in @('ctos_list', 'ctos_sys_stream')) {
+        if (Want $p) {
+            $o = Join-Path $WORK ($p + '.ctos')
+            & $KINIC build ("tests/probes/${p}.vc") --backend ctos-bc -o $o | Out-Null
+            $g2 = (Get-FileHash $o -Algorithm SHA256).Hash
+            $e2 = (Get-FileHash ("tests/expected/${p}.ctos") -Algorithm SHA256).Hash
+            if ($g2 -eq $e2) { Ok "${p} (ctos-bc золотой вектор)" }
+            else { Bad "${p} (ctos-bc: байты разошлись с эталоном)" }
+        }
+    }
     # M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
     if (Want 'ctos_mul_unsupported') {
         $badCtos = Join-Path $WORK 'bad.ctos'

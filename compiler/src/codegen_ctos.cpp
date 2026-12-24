@@ -27,6 +27,10 @@ constexpr uint8_t OP_RET = 0x04, OP_TERM = 0x05, OP_JZ = 0x06, OP_JMP = 0x07;
 constexpr uint8_t OP_CALL = 0x03, OP_LOAD = 0x12;
 constexpr uint8_t OP_STORE_A = 0x14, OP_CONST = 0x15;
 constexpr uint8_t OP_INCELL = 0x50, OP_OUTCELL = 0x51, OP_OUTCELL_V = 0x54;
+constexpr uint8_t OP_SYSCALL = 0x13, OP_INCELL_IND = 0x52, OP_STORE_IND = 0x53;
+constexpr uint32_t kStreamCell = 0x00F00FF0u; // Stream_Emit (VM)
+constexpr uint32_t kEofCell = 0x00F00FF2u;    // File_Eof (VM)
+constexpr uint32_t kListCap = 256;            // ST: ёмкость list<u32> в ячейках
 // Режимы OP_LOAD (docs/ctos-bc-spec.md §4):
 constexpr uint8_t LM_ADD_IMM = 0x14, LM_ADD_CELL = 0x15, LM_EQ_IMM = 0x16;
 constexpr uint8_t LM_SUB_IMM = 0x17, LM_EQ_CELL = 0x18;
@@ -79,11 +83,17 @@ public:
     }
 
 private:
+    // Ссылка на список: direct — H известен сразу; indirect — H в param-ячейке.
+    struct ListRef {
+        bool indirect = false;
+        uint32_t addr = 0; // H или param-ячейка
+    };
     struct FnInfo {
         std::string name;
         const Stmt* decl = nullptr; // FnDecl; null для app_entry
         bool is_entry = false;
         std::map<std::string, uint32_t> slots; // params+locals по имени (v1: без теней)
+        std::map<std::string, ListRef> lists;
         std::vector<uint32_t> param_addrs;
         uint32_t temp_base = 0;
         int temps_live = 0;
@@ -98,6 +108,7 @@ private:
 
     DiagnosticEngine& dg_;
     std::map<std::string, uint32_t> globals_;
+    std::map<std::string, ListRef> global_lists_;
     std::vector<FnInfo> fns_;
     std::map<std::string, size_t> fn_by_name_;
     uint32_t next_addr_ = kVarZone;
@@ -118,6 +129,35 @@ private:
         uint32_t a = next_addr_;
         next_addr_ += 4u;
         return a;
+    }
+
+    // Блок списка: [длина][данные x kListCap]. Возвращает H.
+    uint32_t alloc_list_block() {
+        uint32_t h = alloc();
+        next_addr_ += 4u * kListCap;
+        return h;
+    }
+
+    void check_list_elem(const TypeExpr* t, const std::string& what,
+                         const Span& sp) {
+        TypePtr rt = t ? resolve_type(t) : nullptr;
+        if (!rt || rt->kind != Type::List || !rt->elem) {
+            fail(what + ": в ctos-bc поддерживаются только list<u32>/list<bool> "
+                        "(элементы — ячейки 32-бит)",
+                 sp);
+        }
+        if (rt->elem->kind == Type::Int && rt->elem->is_signed)
+            fail(what + ": элементы-знаковые в ctos-bc v1 не поддержаны", sp);
+        if (rt->elem->kind != Type::Int && rt->elem->kind != Type::Bool)
+            fail(what + ": элементы list обязаны быть числами/bool", sp);
+    }
+
+    bool find_list(FnInfo& fn, const std::string& name, ListRef& out) {
+        auto it = fn.lists.find(name);
+        if (it != fn.lists.end()) { out = it->second; return true; }
+        auto g = global_lists_.find(name);
+        if (g != global_lists_.end()) { out = g->second; return true; }
+        return false;
     }
 
     void check_numeric_type(const TypeExpr* t, const std::string& what,
@@ -149,11 +189,25 @@ private:
                 switch (s->kind) {
                     case Stmt::Let:
                     case Stmt::Const: {
-                        check_numeric_type(s->type.get(),
-                                           "глобальная переменная '" + s->name + "'",
-                                           s->span);
-                        if (!globals_.count(s->name))
-                            globals_[s->name] = alloc();
+                        TypePtr gt = s->type ? resolve_type(s->type.get()) : nullptr;
+                        bool is_list = (gt && gt->kind == Type::List) ||
+                                       (s->init && s->init->kind == Expr::ListLit &&
+                                        !gt);
+                        if (is_list) {
+                            if (s->type)
+                                check_list_elem(s->type.get(),
+                                                "глобальный список '" + s->name + "'",
+                                                s->span);
+                            if (!global_lists_.count(s->name))
+                                global_lists_[s->name] =
+                                    ListRef{false, alloc_list_block()};
+                        } else {
+                            check_numeric_type(s->type.get(),
+                                               "глобальная переменная '" + s->name + "'",
+                                               s->span);
+                            if (!globals_.count(s->name))
+                                globals_[s->name] = alloc();
+                        }
                         break;
                     }
                     case Stmt::FnDecl: {
@@ -165,11 +219,20 @@ private:
                         fn.name = s->name;
                         fn.decl = s;
                         for (const auto& p : s->params) {
-                            check_numeric_type(p.type.get(),
-                                               "параметр '" + p.name + "'",
-                                               p.span);
+                            TypePtr pt = p.type ? resolve_type(p.type.get())
+                                                : nullptr;
                             uint32_t a = alloc();
-                            fn.slots[p.name] = a;
+                            if (pt && pt->kind == Type::List) {
+                                check_list_elem(p.type.get(),
+                                                "параметр '" + p.name + "'",
+                                                p.span);
+                                fn.lists[p.name] = ListRef{true, a};
+                            } else {
+                                check_numeric_type(p.type.get(),
+                                                   "параметр '" + p.name + "'",
+                                                   p.span);
+                                fn.slots[p.name] = a;
+                            }
                             fn.param_addrs.push_back(a);
                         }
                         fn_by_name_[s->name] = fns_.size();
@@ -382,13 +445,22 @@ private:
             case Expr::Char:
                 fail("char-литералы в v1", e->span);
             case Expr::ListLit:
-                fail("списки list<T> в v1", e->span);
+                fail("литерал списка допустим только в инициализаторе let", e->span);
             case Expr::MapLit:
                 fail("словари map<K, V> в v1", e->span);
             case Expr::Member:
                 fail("доступ к полю/методу '" + e->field + "' в v1", e->span);
-            case Expr::Index:
-                fail("индексация в v1", e->span);
+            case Expr::Index: {
+                if (!e->kids.empty() && e->kids[0]->kind == Expr::Ident &&
+                    e->kids.size() > 1) {
+                    ListRef ref;
+                    if (find_list(fn, e->kids[0]->text, ref)) {
+                        gen_list_read(fn, ref, e->kids[1].get());
+                        return;
+                    }
+                }
+                fail("индексация (только list<u32> по имени переменной) в v1", e->span);
+            }
             case Expr::Lambda:
                 fail("лямбды в v1", e->span);
             case Expr::StructLit:
@@ -505,9 +577,19 @@ private:
                 e32(lc);
                 return;
             }
-            fail("сравнение '" + op +
-                     "' с ячейкой справа: режимов >/< по ячейке у OP_LOAD нет",
-                 e->span);
+            // ST-2.4: клетка < клетка — циклами вычитания (0x14 нет в VM).
+            {
+                uint32_t t_a = alloc_temp(fn);
+                gen_expr(fn, lhs);
+                emit_op32(OP_STORE_A, t_a);
+                uint32_t t_b = alloc_temp(fn);
+                gen_expr(fn, rhs);
+                emit_op32(OP_STORE_A, t_b);
+                if (op == "<") gen_lt_cells(fn, t_a, t_b);
+                else gen_lt_cells(fn, t_b, t_a);
+                free_temp(fn); free_temp(fn);
+            }
+            return;
         }
         fail("операция '" + op +
                  "' (нет опкода в VM; константы сворачиваются в compile-time)",
@@ -517,11 +599,21 @@ private:
     void gen_assign(FnInfo& fn, const Expr* e) {
         if (e->kids.size() < 2) fail("присваивание без значения", e->span);
         const Expr* dst = e->kids[0].get();
+        const Expr* rhs = e->kids[1].get();
+        const std::string op = e->text.empty() ? "=" : e->text;
+        if (dst->kind == Expr::Index && dst->kids.size() > 1 &&
+            dst->kids[0]->kind == Expr::Ident) {
+            ListRef ref;
+            if (find_list(fn, dst->kids[0]->text, ref)) {
+                if (op != "=")
+                    fail("составное присваивание в элемент списка в v1", e->span);
+                gen_list_write(fn, ref, dst->kids[1].get(), rhs);
+                return;
+            }
+        }
         if (dst->kind != Expr::Ident)
             fail("запись в поле/элемент в v1 (только переменная)", dst->span);
         uint32_t addr = addr_of(fn, dst->text, dst->span);
-        const Expr* rhs = e->kids[1].get();
-        const std::string op = e->text.empty() ? "=" : e->text;
         uint32_t rc = 0;
         if (op == "=") {
             gen_expr(fn, rhs);
@@ -559,7 +651,239 @@ private:
         fail("оператор присваивания '" + op + "' в v1", e->span);
     }
 
+    // ---------- списки list<u32>: [len][data...], H или cell[param] ----------
+    void gen_list_len(FnInfo& fn, const ListRef& ref) {
+        (void)fn;
+        if (ref.indirect) emit_op32(OP_INCELL_IND, ref.addr);
+        else emit_op32(OP_INCELL, ref.addr);
+    }
+    void gen_list_store_len(const ListRef& ref) { // acc = новое значение
+        if (ref.indirect) emit_op32(OP_STORE_IND, ref.addr);
+        else emit_op32(OP_STORE_A, ref.addr);
+    }
+    void gen_list_base(FnInfo& fn, const ListRef& ref, uint32_t t_addr) {
+        (void)fn;
+        if (ref.indirect) emit_op32(OP_INCELL, ref.addr); // acc = H
+        else emit_op32(OP_CONST, ref.addr);
+        e8(OP_LOAD); e8(LM_ADD_IMM); e32(4); // &data[0] = H+4
+        emit_op32(OP_STORE_A, t_addr);
+    }
+    // t_addr += 4*t_cnt (t_cnt гасится). Addr-операции только через +4.
+    void gen_addr_loop(uint32_t t_addr, uint32_t t_cnt) {
+        uint32_t top = abs_here();
+        emit_op32(OP_INCELL, t_cnt);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0); // acc = (cnt != 0); JZ при acc==0 → выход
+        e8(OP_JZ); size_t jz = buf_.size(); e32(0);
+        emit_op32(OP_INCELL, t_addr);
+        e8(OP_LOAD); e8(LM_ADD_IMM); e32(4);
+        emit_op32(OP_STORE_A, t_addr);
+        emit_op32(OP_INCELL, t_cnt);
+        e8(OP_LOAD); e8(LM_SUB_IMM); e32(1);
+        emit_op32(OP_STORE_A, t_cnt);
+        e8(OP_JMP); e32(top);
+        patch32(jz, abs_here());
+    }
+    // acc = (cell[t_a] < cell[t_b]) — ST-4.2: переменная < переменная циклами.
+    void gen_lt_cells(FnInfo& fn, uint32_t t_a, uint32_t t_b) {
+        uint32_t t_x = alloc_temp(fn);
+        emit_op32(OP_INCELL, t_a); emit_op32(OP_STORE_A, t_x);
+        uint32_t t_y = alloc_temp(fn);
+        emit_op32(OP_INCELL, t_b); emit_op32(OP_STORE_A, t_y);
+        uint32_t top = abs_here();
+        // OP_JZ прыгает при acc==0: acc=(x!=0)==0 ⟺ x==0.
+        emit_op32(OP_INCELL, t_x); e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_JZ); size_t jz_x0 = buf_.size(); e32(0);
+        emit_op32(OP_INCELL, t_y); e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_JZ); size_t jz_y0 = buf_.size(); e32(0);
+        emit_op32(OP_INCELL, t_x); e8(OP_LOAD); e8(LM_SUB_IMM); e32(1); emit_op32(OP_STORE_A, t_x);
+        emit_op32(OP_INCELL, t_y); e8(OP_LOAD); e8(LM_SUB_IMM); e32(1); emit_op32(OP_STORE_A, t_y);
+        e8(OP_JMP); e32(top);
+        patch32(jz_y0, abs_here()); // y==0 при x!=0 → не меньше
+        emit_op32(OP_CONST, 0);
+        e8(OP_JMP); size_t jmp_end = buf_.size(); e32(0);
+        patch32(jz_x0, abs_here()); // x==0: acc = (y != 0)
+        emit_op32(OP_INCELL, t_y); e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        patch32(jmp_end, abs_here());
+        free_temp(fn); free_temp(fn);
+    }
+    void gen_list_trap_and_term() {
+        e8(OP_OUTCELL); e32(kLogPort); e32(0xFE);
+        e8(OP_TERM);
+    }
+    // &xs[idx] → t_addr (выделяет вызывающий; внутри — свой t_idx).
+    void gen_list_elem_addr_into(FnInfo& fn, const ListRef& ref, const Expr* idx,
+                                 uint32_t t_addr) {
+        uint32_t t_idx = alloc_temp(fn);
+        gen_expr(fn, idx);
+        emit_op32(OP_STORE_A, t_idx);
+        gen_list_base(fn, ref, t_addr);
+        gen_addr_loop(t_addr, t_idx);
+        free_temp(fn); // t_idx
+    }
+    void gen_list_push(FnInfo& fn, const ListRef& ref, const Expr* value) {
+        uint32_t t_v = alloc_temp(fn);
+        gen_expr(fn, value);
+        emit_op32(OP_STORE_A, t_v);
+        uint32_t t_len = alloc_temp(fn);
+        gen_list_len(fn, ref);
+        emit_op32(OP_STORE_A, t_len);
+        emit_op32(OP_INCELL, t_len);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(kListCap);
+        e8(OP_JZ); size_t jz_ok = buf_.size(); e32(0);
+        gen_list_trap_and_term(); // переполнение: маркер 0xFE и стоп
+        patch32(jz_ok, abs_here());
+        uint32_t t_addr = alloc_temp(fn);
+        gen_list_base(fn, ref, t_addr);
+        gen_addr_loop(t_addr, t_len);
+        emit_op32(OP_INCELL, t_v);
+        emit_op32(OP_STORE_IND, t_addr);
+        gen_list_len(fn, ref);
+        e8(OP_LOAD); e8(LM_ADD_IMM); e32(1);
+        gen_list_store_len(ref);
+        free_temp(fn); free_temp(fn); free_temp(fn);
+    }
+    void gen_list_read(FnInfo& fn, const ListRef& ref, const Expr* idx) {
+        uint32_t t_addr = alloc_temp(fn);
+        gen_list_elem_addr_into(fn, ref, idx, t_addr);
+        emit_op32(OP_INCELL_IND, t_addr);
+        free_temp(fn);
+    }
+    void gen_list_write(FnInfo& fn, const ListRef& ref, const Expr* idx,
+                        const Expr* val) {
+        uint32_t t_v = alloc_temp(fn);
+        gen_expr(fn, val);
+        emit_op32(OP_STORE_A, t_v);
+        uint32_t t_addr = alloc_temp(fn);
+        gen_list_elem_addr_into(fn, ref, idx, t_addr);
+        emit_op32(OP_INCELL, t_v);
+        emit_op32(OP_STORE_IND, t_addr);
+        free_temp(fn); free_temp(fn);
+    }
+    void gen_list_pop(FnInfo& fn, const ListRef& ref) {
+        uint32_t t_len = alloc_temp(fn);
+        gen_list_len(fn, ref);
+        emit_op32(OP_STORE_A, t_len);
+        emit_op32(OP_INCELL, t_len);
+        e8(OP_LOAD); e8(LM_EQ_IMM); e32(0);
+        e8(OP_JZ); size_t jz_ok = buf_.size(); e32(0);
+        gen_list_trap_and_term(); // pop на пустом
+        patch32(jz_ok, abs_here());
+        uint32_t t_new = alloc_temp(fn);
+        emit_op32(OP_INCELL, t_len);
+        e8(OP_LOAD); e8(LM_SUB_IMM); e32(1);
+        emit_op32(OP_STORE_A, t_new);
+        uint32_t t_addr = alloc_temp(fn);
+        gen_list_base(fn, ref, t_addr);
+        uint32_t t_idx = alloc_temp(fn);
+        emit_op32(OP_INCELL, t_new);
+        emit_op32(OP_STORE_A, t_idx);
+        gen_addr_loop(t_addr, t_idx);
+        emit_op32(OP_INCELL_IND, t_addr);
+        emit_op32(OP_STORE_A, t_idx); // результат — в мёртвый уже t_idx
+        emit_op32(OP_INCELL, t_new);
+        gen_list_store_len(ref);
+        emit_op32(OP_INCELL, t_idx);
+        free_temp(fn); free_temp(fn); free_temp(fn); free_temp(fn);
+    }
+    void gen_list_contains(FnInfo& fn, const ListRef& ref, const Expr* value) {
+        uint32_t t_v = alloc_temp(fn);
+        gen_expr(fn, value);
+        emit_op32(OP_STORE_A, t_v);
+        uint32_t t_len = alloc_temp(fn);
+        gen_list_len(fn, ref);
+        emit_op32(OP_STORE_A, t_len);
+        uint32_t t_i = alloc_temp(fn);
+        emit_op32(OP_CONST, 0);
+        emit_op32(OP_STORE_A, t_i);
+        uint32_t t_addr = alloc_temp(fn);
+        gen_list_base(fn, ref, t_addr);
+        uint32_t top = abs_here();
+        gen_lt_cells(fn, t_i, t_len);
+        e8(OP_JZ); size_t jz_end = buf_.size(); e32(0);
+        emit_op32(OP_INCELL_IND, t_addr);
+        e8(OP_LOAD); e8(LM_EQ_CELL); e32(t_v);
+        e8(OP_JZ); size_t jz_next = buf_.size(); e32(0);
+        emit_op32(OP_CONST, 1);
+        e8(OP_JMP); size_t jmp_done = buf_.size(); e32(0);
+        patch32(jz_next, abs_here());
+        emit_op32(OP_INCELL, t_addr);
+        e8(OP_LOAD); e8(LM_ADD_IMM); e32(4);
+        emit_op32(OP_STORE_A, t_addr);
+        emit_op32(OP_INCELL, t_i);
+        e8(OP_LOAD); e8(LM_ADD_IMM); e32(1);
+        emit_op32(OP_STORE_A, t_i);
+        e8(OP_JMP); e32(top);
+        patch32(jz_end, abs_here());
+        emit_op32(OP_CONST, 0);
+        patch32(jmp_done, abs_here());
+        free_temp(fn); free_temp(fn); free_temp(fn); free_temp(fn);
+    }
+    void gen_list_init(FnInfo& fn, const ListRef& ref, const Expr* init,
+                       const Span& sp) {
+        emit_op32(OP_CONST, 0);
+        gen_list_store_len(ref);
+        if (init && init->kind == Expr::ListLit) {
+            for (const auto& k : init->kids)
+                if (k) gen_list_push(fn, ref, k.get());
+        } else if (init) {
+            fail("инициализатор списка в v1 — только литерал [..]", sp);
+        }
+    }
+
     void gen_call(FnInfo& fn, const Expr* e) {
+        const Expr* callee0 = e->kids.empty() ? nullptr : e->kids[0].get();
+        if (callee0 && callee0->kind == Expr::Member && !callee0->kids.empty()) {
+            const Expr* base = callee0->kids[0].get();
+            const std::string& m = callee0->field;
+            if (base->kind == Expr::Ident && base->text == "sys") {
+                uint32_t nid = 0;
+                if (m == "call") {
+                    if (e->kids.size() < 2 || !eval_const(e->kids[1].get(), nid))
+                        fail("sys.call: NID обязан быть константой", e->span);
+                    e8(OP_SYSCALL); e32(nid);
+                    emit_op32(OP_INCELL, kStreamCell);
+                    return;
+                }
+                if (m == "stream_set") {
+                    if (e->kids.size() < 2) fail("sys.stream_set без аргумента", e->span);
+                    gen_expr(fn, e->kids[1].get());
+                    emit_op32(OP_STORE_A, kStreamCell);
+                    return;
+                }
+                if (m == "stream_word") { emit_op32(OP_INCELL, kStreamCell); return; }
+                if (m == "eof") { emit_op32(OP_INCELL, kEofCell); return; }
+                fail("sys." + m + " в ctos-bc не поддерживается", e->span);
+            }
+            ListRef ref;
+            if (base->kind == Expr::Ident && find_list(fn, base->text, ref)) {
+                if (m == "len") { gen_list_len(fn, ref); return; }
+                if (m == "push") {
+                    if (e->kids.size() < 2) fail("push без аргумента", e->span);
+                    gen_list_push(fn, ref, e->kids[1].get());
+                    emit_op32(OP_CONST, 0);
+                    return;
+                }
+                if (m == "pop") { gen_list_pop(fn, ref); return; }
+                if (m == "clear") {
+                    emit_op32(OP_CONST, 0);
+                    gen_list_store_len(ref);
+                    emit_op32(OP_CONST, 0);
+                    return;
+                }
+                if (m == "contains") {
+                    if (e->kids.size() < 2) fail("contains без аргумента", e->span);
+                    gen_list_contains(fn, ref, e->kids[1].get());
+                    return;
+                }
+                fail("метод list '" + m +
+                         "' в v1 (есть: len/push/pop/clear/contains)",
+                     e->span);
+            }
+        }
         if (e->kids.empty() || e->kids[0]->kind != Expr::Ident)
             fail("вызов не по имени функции в v1 (методы/значения не поддержаны)",
                  e->span);
@@ -598,7 +922,18 @@ private:
             fail("вызов '" + name + "': число аргументов не совпадает с объявлением",
                  e->span);
         for (size_t i = 0; i < callee.param_addrs.size(); ++i) {
-            gen_expr(fn, e->kids[i + 1].get());
+            const Expr* arg = e->kids[i + 1].get();
+            ListRef ref;
+            bool is_list_arg = arg->kind == Expr::Ident &&
+                               find_list(fn, arg->text, ref);
+            if (is_list_arg) {
+                // параметр-список получает адрес блока (H) напрямую
+                if (ref.indirect) emit_op32(OP_INCELL, ref.addr);
+                else emit_op32(OP_CONST, ref.addr);
+                emit_op32(OP_STORE_A, callee.param_addrs[i]);
+                continue;
+            }
+            gen_expr(fn, arg);
             emit_op32(OP_STORE_A, callee.param_addrs[i]);
         }
         e8(OP_CALL);
@@ -611,6 +946,25 @@ private:
         switch (s->kind) {
             case Stmt::Let:
             case Stmt::Const: {
+                TypePtr rt = s->type ? resolve_type(s->type.get()) : nullptr;
+                bool want_list =
+                    (rt && rt->kind == Type::List) ||
+                    (!rt && s->init && s->init->kind == Expr::ListLit);
+                if (want_list) {
+                    if (s->type)
+                        check_list_elem(s->type.get(),
+                                        "список '" + s->name + "'", s->span);
+                    ListRef ref;
+                    auto lit = fn.lists.find(s->name);
+                    if (lit != fn.lists.end()) {
+                        ref = lit->second;
+                    } else {
+                        ref = ListRef{false, alloc_list_block()};
+                        fn.lists[s->name] = ref;
+                    }
+                    gen_list_init(fn, ref, s->init.get(), s->span);
+                    return;
+                }
                 check_numeric_type(s->type.get(),
                                    "переменная '" + s->name + "'", s->span);
                 uint32_t a = slot_for(fn, s->name);
@@ -724,6 +1078,12 @@ private:
         // Глобали инициализируются в префиксе entry: VM стартует с нулей,
         // порядок — как в исходниках.
         for (const auto& g : global_inits_) {
+            auto lg = global_lists_.find(g.first);
+            if (lg != global_lists_.end()) {
+                gen_list_init(fns_[0], lg->second, g.second,
+                              g.second ? g.second->span : Span{});
+                continue;
+            }
             if (!g.second) {
                 emit_op32(OP_CONST, 0);
             } else {
