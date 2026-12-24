@@ -1,0 +1,4 @@
+app_entry {
+    let n = console.read_int("число? ");
+    print(n + 1);
+}

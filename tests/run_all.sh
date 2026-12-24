@@ -98,6 +98,7 @@ diag_expect broken_nested_fn K2024 1
 diag_expect broken_signed_overflow K2005 1
 diag_expect broken_char_literal K0012 1
 diag_expect broken_async K1018 1
+diag_expect broken_string_method K3001 1
 
 # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
 build_expect() { # файл код
@@ -124,6 +125,25 @@ else
   bad "opt_dead_scope (scope: ждали 1 удаление victim, получили $n_victim)"
   printf '%s\n' "$opt_out" | head -5
 fi
+
+# S: рантайм-поведение (panic/отсутствующий ключ/stdin/exit) — не точный stdout
+run_custom() { # имя -> путь собранного prog или пусто
+  local dir="$WORK/custom_$1"; mkdir -p "$dir"
+  cp "tests/probes/$1.vc" "$dir/prog.vc"
+  if (cd "$dir" && "$KINIC" build prog.vc -o prog >/dev/null 2>&1); then echo "$dir/prog"; else echo ""; fi
+}
+run_checked() { # имя prog... — запуск с захватом out/rc в переменные OUT/RC
+  OUT="$("$@" 2>&1)"; RC=$?
+}
+p="$(run_custom panic_probe)"; OUT=""; RC=-1; [ -n "$p" ] && run_checked "$p"
+if [ -n "$p" ] && [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q "panic:"; then ok "panic_probe (panic exit)"; else bad "panic_probe (panic exit: rc=$RC)"; fi
+p="$(run_custom missing_key)"; OUT=""; RC=-1; [ -n "$p" ] && run_checked "$p"
+if [ -n "$p" ] && [ $RC -ne 0 ] && printf '%s' "$OUT" | grep -q "нет ключа" && ! printf '%s' "$OUT" | grep -q "after"; then ok "missing_key (panic S-5.2)"; else bad "missing_key (panic S-5.2: rc=$RC)"; fi
+p="$(run_custom read_int_probe)"; OUT=""; RC=-1
+if [ -n "$p" ]; then OUT="$(printf '41\n' | "$p" 2>&1)"; RC=$?; fi
+if [ -n "$p" ] && [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -qF "число? 42"; then ok "read_int_probe (stdin)"; else bad "read_int_probe (stdin: rc=$RC)"; fi
+p="$(run_custom sys_exit_probe)"; OUT=""; RC=-1; [ -n "$p" ] && run_checked "$p"
+if [ -n "$p" ] && [ $RC -eq 4 ] && printf '%s' "$OUT" | grep -q "before" && ! printf '%s' "$OUT" | grep -q "after"; then ok "sys_exit_probe (exit 4)"; else bad "sys_exit_probe (exit 4: rc=$RC)"; fi
 
 # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты (opt_list_side/opt_struct_side)
 

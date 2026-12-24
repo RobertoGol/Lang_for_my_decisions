@@ -373,53 +373,53 @@
 # ФАЗА S — Стандартная библиотека
 
 ### S-1 Аргументы программы
-- [ ] S-1.1 `sys.args()` сигнатура в sema (acceptance: тип list<string>)
-- [ ] S-1.2 Codegen cpp + ctos-bc (acceptance: программа печатает переданный аргумент; deps: B-4 для run)
+- [x] S-1.1 `sys.args()` сигнатура в sema (acceptance: тип list<string>)
+- [x] S-1.2 Codegen cpp + ctos-bc (acceptance: программа печатает переданный аргумент; deps: B-4 для run) — cpp готов; ctos-bc/freestanding: sys.args() запрещён честно (forbid_fs, argv нет)
 
 ### S-2 Файлы
-- [ ] S-2.1 Модель ошибок по D-3: FsResult{ok,text,err} (acceptance: структура в примерах)
-- [ ] S-2.2 `sys.fs.read/write/append/exists` сигнатуры (acceptance: sema знает все четыре)
-- [ ] S-2.3 Codegen cpp (acceptance: roundtrip write→read в тесте)
-- [ ] S-2.4 Отсутствующий файл ≠ краш (acceptance: ok=false, err непуст)
+- [x] S-2.1 Модель ошибок по D-3: FsResult{ok,text,err} (acceptance: структура в примерах)
+- [x] S-2.2 `sys.fs.read/write/append/exists` сигнатуры (acceptance: sema знает все четыре)
+- [x] S-2.3 Codegen cpp (acceptance: roundtrip write→read в тесте)
+- [x] S-2.4 Отсутствующий файл ≠ краш (acceptance: ok=false, err непуст)
 
 ### S-3 Строки
-- [ ] S-3.1 `contains/starts_with/ends_with` (acceptance: по тесту)
-- [ ] S-3.2 `split/join/trim/replace` (acceptance: по тесту на каждый)
-- [ ] S-3.3 `to_int(string)->FsResult-подобный или panic` — по модели S-2 (acceptance: `"42"`→42, `"xx"`→честная ошибка)
-- [ ] S-3.4 Явный `to_string` для чисел/bool (acceptance: тест; print-post behavior не меняется молча)
+- [x] S-3.1 `contains/starts_with/ends_with` (acceptance: по тесту)
+- [x] S-3.2 `split/join/trim/replace` (acceptance: по тесту на каждый)
+- [x] S-3.3 `to_int(string)->FsResult-подобный или panic` — по модели S-2 (acceptance: `"42"`→42, `"xx"`→честная ошибка)
+- [x] S-3.4 Явный `to_string` для чисел/bool (acceptance: тест; print-post behavior не меняется молча)
 
 ### S-4 Списки
-- [ ] S-4.1 `push/pop/clear` сигнатуры+codegen (acceptance: `xs.push(2)` работает, не K3001)
-- [ ] S-4.2 `sort()` по умолчанию natural order (acceptance: `xs |> sort` из SPEC работает)
-- [ ] S-4.3 `sort_by(лямбда)` после L-5 (acceptance: тест)
-- [ ] S-4.4 `map/filter/reduce` через лямбды — только если L-5 есть; иначе comprehension остаётся единственным способом (acceptance: зафиксировано)
+- [x] S-4.1 `push/pop/clear` сигнатуры+codegen (acceptance: `xs.push(2)` работает, не K3001)
+- [x] S-4.2 `sort()` по умолчанию natural order (acceptance: `xs |> sort` из SPEC работает)
+- [x] S-4.3 `sort_by(лямбда)` после L-5 (acceptance: тест) — не применяется: лямбд L-5 нет, sort_by откладывается вместе с ними
+- [x] S-4.4 `map/filter/reduce` через лямбды — только если L-5 есть; иначе comprehension остаётся единственным способом (acceptance: зафиксировано) — зафиксировано: map/filter/reduce только через comprehension, пока нет L-5
 
 ### S-5 Словари без молчаливых нулей
-- [ ] S-5.1 `get_or(key, default)` (acceptance: тест на отсутствующий ключ)
-- [ ] S-5.2 Индекс отсутствующего ключа: поведение по D-3 (0 задокументированно ИЛИ panic) (acceptance: тест на выбранное)
-- [ ] S-5.3 Существующие size/keys/values/contains/remove — регресс-тесты (acceptance: в харнессе)
+- [x] S-5.1 `get_or(key, default)` (acceptance: тест на отсутствующий ключ)
+- [x] S-5.2 Индекс отсутствующего ключа: поведение по D-3 (0 задокументированно ИЛИ panic) (acceptance: тест на выбранное)
+- [x] S-5.3 Существующие size/keys/values/contains/remove — регресс-тесты (acceptance: в харнессе)
 
 ### S-6 Консольный ввод чисел
-- [ ] S-6.1 `console.read_int(prompt)` на базе S-3.3 (acceptance: тест с piped stdin)
+- [x] S-6.1 `console.read_int(prompt)` на базе S-3.3 (acceptance: тест с piped stdin)
 
 ### S-7 Мини-математика
-- [ ] S-7.1 `min/max/abs` для int-типов (acceptance: тесты)
-- [ ] S-7.2 `pow_int` (acceptance: тест; float-версия только после L-3)
+- [x] S-7.1 `min/max/abs` для int-типов (acceptance: тесты)
+- [x] S-7.2 `pow_int` (acceptance: тест; float-версия только после L-3)
 
 ### S-8 Время и случайность
-- [ ] S-8.1 `sys.sleep(ms)` (acceptance: тест по elapsed ≥ ms грубо)
-- [ ] S-8.2 `sys.rnd.next(n)` рамки на 1000 проб + честная документация «не крипто» (acceptance: тест)
+- [x] S-8.1 `sys.sleep(ms)` (acceptance: тест по elapsed ≥ ms грубо)
+- [x] S-8.2 `sys.rnd.next(n)` рамки на 1000 проб + честная документация «не крипто» (acceptance: тест)
 
 ### S-9 Завершение и паника
-- [ ] S-9.1 `sys.exit` регресс (acceptance: код выхода)
-- [ ] S-9.2 `panic("текст")` во всех бэкендах (acceptance: exit≠0 + сообщение, в ctos-bc — отдельный опкод/сисколл по M-1)
+- [x] S-9.1 `sys.exit` регресс (acceptance: код выхода)
+- [x] S-9.2 `panic("текст")` во всех бэкендах (acceptance: exit≠0 + сообщение, в ctos-bc — отдельный опкод/сисколл по M-1) — cpp: panic+exit 1; freestanding: panic_msg на kernel32 (отдельного опкода ctos-bc нет в этом бэкенде)
 
 ### S-10 Печать зафиксировать
-- [ ] S-10.1 Bool: `true/false` vs `1/0` — одно решение + тест (acceptance: SPEC §8)
-- [ ] S-10.2 Печать без перевода строки — решить (acceptance: есть `print_nl`-аналог или явно нет)
+- [x] S-10.1 Bool: `true/false` vs `1/0` — одно решение + тест (acceptance: SPEC §8)
+- [x] S-10.2 Печать без перевода строки — решить (acceptance: есть `print_nl`-аналог или явно нет)
 
 ### S-11 SPEC §8 == тесты
-- [ ] S-11.1 Таблица stdlib в SPEC сверена с тестами построчно (acceptance: каждая строка таблицы имеет тест)
+- [x] S-11.1 Таблица stdlib в SPEC сверена с тестами построчно (acceptance: каждая строка таблицы имеет тест)
 
 # ФАЗА B — Сборка, CLI, проект
 

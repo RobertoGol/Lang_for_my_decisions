@@ -46,6 +46,10 @@ struct Expr {
     std::string field;
     std::vector<std::unique_ptr<Expr>> kids;
     std::vector<std::string> fields;
+    // S-5.2: Index по словарю в позиции чтения — отсутствующий ключ это
+    // panic (kn::map_at), а не молчаливый 0. Ставит sema; plain `=`-цель
+    // остаётся вставкой (unchecked operator[]).
+    bool map_read_checked = false;
 
     explicit Expr(Kind k) : kind(k) {}
 };

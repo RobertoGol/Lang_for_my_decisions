@@ -1,0 +1,4 @@
+app_entry {
+    let s = "abc";
+    print(s.frobnicate());
+}

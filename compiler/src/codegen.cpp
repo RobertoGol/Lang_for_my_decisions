@@ -205,6 +205,11 @@ void CodeGen::scan_features(const Stmt* root) {
                 forbid_fs("строка (литерал и переменная string) — своя куча "
                           "в CtOs появится отдельно", e->span);
         }
+        if (e->kind == Expr::Index && e->map_read_checked) {
+            need_map_at_ = true;  // S-5.2: kn::map_at + panic + text_of(ключ)
+            need_panic_ = true;
+            need_string_ = true;
+        }
         // G-1: литералы без явного типа тоже требуют заголовки в прелюдии.
         if (e->kind == Expr::ListLit || e->kind == Expr::Comprehension) {
             need_vector_ = true;
@@ -237,6 +242,28 @@ void CodeGen::scan_features(const Stmt* root) {
             }
             else if (callee_path == "len")
                 need_len_ = true;
+            else if (callee_path == "write")
+                need_write_ = true; // S-10.2
+            else if (callee_path == "panic") {
+                need_panic_ = true;
+                need_string_ = true;
+            } // S-9.2
+            else if (callee_path == "to_int") {
+                need_to_int_ = true;
+                need_panic_ = true;
+                need_string_ = true;
+            } // S-3.3
+            else if (callee_path == "to_string") {
+                need_to_string_ = true;
+                need_string_ = true;
+            } // S-3.4
+            else if (callee_path == "min" || callee_path == "max" ||
+                     callee_path == "abs")
+                need_math_ = true; // S-7.1
+            else if (callee_path == "pow_int") {
+                need_math_ = true;
+                need_panic_ = true;
+            } // S-7.2
             else if (e->kids[0]->kind == Expr::Member &&
                      e->kids[0]->field == "len")
                 need_len_ = true; // L-7: "abc".len(), mk().len() и т.п.
@@ -253,6 +280,53 @@ void CodeGen::scan_features(const Stmt* root) {
                 need_time_ = true;
             else if (callee_path == "sys.rnd.next")
                 need_rnd_ = true;
+            else if (callee_path == "sys.args") {
+                need_args_ = true;
+                need_vector_ = true;
+                need_string_ = true;
+                if (freestanding_)
+                    forbid_fs("sys.args() — в freestanding у программы нет "
+                              "аргументов командной строки",
+                              e->span);
+            } // S-1
+            else if (callee_path == "sys.sleep")
+                need_sleep_ = true; // S-8.1 (в freestanding — Sleep из kernel32)
+            else if (callee_path == "sys.fs.read" || callee_path == "sys.fs.write" ||
+                     callee_path == "sys.fs.append" || callee_path == "sys.fs.exists") {
+                need_fs_ = true;
+                need_string_ = true;
+                if (freestanding_)
+                    forbid_fs("файлы (sys.fs.*) — нужен CRT (fstream); "
+                              "в freestanding честно нет",
+                              e->span);
+            } // S-2
+            else if (callee_path == "console.read_int") {
+                need_read_int_ = true;
+                need_read_ = true;
+                need_to_int_ = true;
+                need_panic_ = true;
+                need_string_ = true;
+                if (freestanding_)
+                    forbid_fs("console.read_int — без libc; сделаем после "
+                              "своей кучи",
+                              e->span);
+            } // S-6.1
+            // S-3/S-4: методы строк/списков по имени (тип базы проверяет sema).
+            if (e->kids[0]->kind == Expr::Member) {
+                const std::string& mf = e->kids[0]->field;
+                if (mf == "contains" || mf == "starts_with" || mf == "ends_with" ||
+                    mf == "trim" || mf == "replace" || mf == "split") {
+                    need_str_methods_ = true;
+                    need_string_ = true;
+                }
+                if (mf == "push" || mf == "pop" || mf == "clear" || mf == "sort" ||
+                    mf == "join" || mf == "contains") {
+                    need_list_methods_ = true;
+                    need_vector_ = true;
+                    if (mf == "pop") need_panic_ = true; // pop() на пустом — panic
+                    if (mf == "join") need_string_ = true;
+                }
+            }
         }
         for (const auto& k : e->kids) walk_expr(k.get());
     };
@@ -298,6 +372,7 @@ int WriteFile(void* handle, const void* data, uint32_t bytes,
               uint32_t* written, void* overlapped);
 void GetSystemTimeAsFileTime(uint64_t* out);
 uint64_t GetTickCount64(void);
+void Sleep(uint32_t ms);
 }
 extern "C" int main(void);
 // gcc в MinGW вставляет в main вызов __main (инициализация конструкторов);
@@ -361,6 +436,26 @@ void print(const A&... a) {
 }
 )RT";
         }
+        if (need_panic_) {
+            // freestanding: std::string нет — panic принимает const char*.
+            os_ << R"RT([[noreturn]] inline void panic_msg(const char* m) {
+    void* h = GetStdHandle(-12 /*STD_ERROR_HANDLE*/);
+    uint32_t w = 0;
+    WriteFile(h, "panic: ", 7, &w, nullptr);
+    uint32_t len = 0;
+    while (m && m[len]) ++len;
+    WriteFile(h, m, len, &w, nullptr);
+    WriteFile(h, "\n", 1, &w, nullptr);
+    ExitProcess(1);
+}
+)RT";
+        }
+        if (need_sleep_) {
+            os_ << R"RT(inline void sys_sleep(uint64_t ms) {
+    Sleep((uint32_t)ms);
+}
+)RT";
+        }
         if (need_time_) {
             os_ << R"RT(inline uint64_t time_now_ms() {
     // FILETIME — 100-нс тики с 1601-01-01 UTC; сдвиг эпохи вычтен честно.
@@ -385,28 +480,61 @@ void print(const A&... a) {
 }
 )RT";
         }
+        if (need_math_) {
+            os_ << R"RT(template <class T>
+T kn_min(const T& a, const T& b) { return b < a ? b : a; }
+template <class T>
+T kn_max(const T& a, const T& b) { return a < b ? b : a; }
+template <class T>
+T kn_abs(const T& v) { return v < T(0) ? T(-v) : v; }
+template <class T>
+T kn_pow_int(const T& base, int64_t exp) {
+    if (exp < 0) panic_msg("pow_int: отрицательный показатель степени");
+    T r = T(1);
+    T b = base;
+    int64_t e = exp;
+    while (e > 0) {
+        if (e & 1) r = T(r * b);
+        e >>= 1;
+        if (e) b = T(b * b);
+    }
+    return r;
+}
+)RT";
+        }
         os_ << "} // namespace kn\n";
         return;
     }
     os_ << "#include <cstdint>\n";
+    // text_of нужен не только print: panic/to_string/map_at печатают через него.
+    bool need_text = need_print_ || need_write_ || need_to_string_ ||
+                     need_to_int_ || need_panic_ || need_map_at_;
     if (need_string_) os_ << "#include <string>\n";
     if (need_vector_) os_ << "#include <vector>\n";
     if (need_array_) os_ << "#include <array>\n";
     if (need_map_) os_ << "#include <unordered_map>\n";
     if (need_thread_) os_ << "#include <thread>\n";
-    if (need_exit_) os_ << "#include <cstdlib>\n";
+    if (need_exit_ || need_panic_) os_ << "#include <cstdlib>\n";
     // freestanding: <chrono>/<random> тянут libc и кучу — честные замены на kernel32.
     if (need_time_ && !freestanding_) os_ << "#include <chrono>\n";
     if (need_rnd_ && !freestanding_) os_ << "#include <random>\n";
+    if (need_sleep_ && !freestanding_) os_ << "#include <thread>\n#include <chrono>\n";
+    if (need_fs_) os_ << "#include <fstream>\n#include <sstream>\n#include <filesystem>\n";
+    if (need_str_methods_ || need_list_methods_) os_ << "#include <algorithm>\n";
 
     // Честный фикс B-04: инклуды прелюдии обязаны лежать ДО namespace kn,
     // иначе они становятся kn::std и сборка держится на везении include-guard'ов
     // (проект с print/len/read_* без string/list/map честно не собирался).
-    if (need_print_) os_ << "#include <type_traits>\n";
-    if (need_print_ || need_read_) os_ << "#include <cstdio>\n";
+    if (need_text) os_ << "#include <type_traits>\n";
+    if (need_print_ || need_read_ || need_write_ || need_panic_)
+        os_ << "#include <cstdio>\n";
 
+    if (need_fs_) {
+        // S-2.1: глобальная структура результата ФС-операций (поля — в sema).
+        os_ << "struct kn__FsResult { bool kn__ok; std::string kn__text; std::string kn__err; };\n";
+    }
     std::string rt = "namespace kn {\n";
-    if (need_print_) {
+    if (need_text) {
         rt += R"RT(template <class T>
 std::string text_of(const T& v) {
     if constexpr (std::is_same_v<std::decay_t<T>, const char*>)
@@ -422,12 +550,25 @@ std::string text_of(const T& v) {
     else
         return v;
 }
-// print печатает аргументы подряд и переводит строку (как всегда).
+)RT";
+    }
+    if (need_print_) {
+        rt += R"RT(// print печатает аргументы подряд и переводит строку (как всегда).
 template <class... A>
 void print(const A&... a) {
     std::string out;
     ((out += text_of(a)), ...);
     out += '\n';
+    fputs(out.c_str(), stdout);
+}
+)RT";
+    }
+    if (need_write_) {
+        // S-10.2: write — печать без перевода строки (решение фазы S).
+        rt += R"RT(template <class... A>
+void write(const A&... a) {
+    std::string out;
+    ((out += text_of(a)), ...);
     fputs(out.c_str(), stdout);
 }
 )RT";
@@ -508,6 +649,182 @@ auto len(const C& c) -> decltype(c.size()) {
 }
 )RT";
         }
+    }
+    if (need_panic_) {
+        rt += R"RT([[noreturn]] inline void panic_msg(const std::string& m) {
+    std::fprintf(stderr, "panic: %s\n", m.c_str());
+    std::exit(1);
+}
+)RT";
+    }
+    if (need_to_int_) {
+        rt += R"RT(inline int64_t to_int(const std::string& s) {
+    // S-3.3: разбор до последнего символа; мусор — panic, не молчаливый 0.
+    try {
+        size_t pos = 0;
+        long long v = std::stoll(s, &pos);
+        if (pos != s.size())
+            panic_msg("to_int: в строке не всё число: '" + s + "'");
+        return (int64_t)v;
+    } catch (const std::exception&) {
+        panic_msg("to_int: не целое число: '" + s + "'");
+    }
+    return 0; // недостижимо: panic_msg — [[noreturn]]
+}
+)RT";
+    }
+    if (need_read_int_) {
+        rt += R"RT(inline int64_t read_int(const std::string& prompt = "") {
+    return to_int(read_line(prompt));
+}
+)RT";
+    }
+    if (need_to_string_) {
+        rt += R"RT(inline std::string to_string(const std::string& s) { return s; }
+inline std::string to_string(const char* s) { return std::string(s ? s : ""); }
+template <class T>
+std::string to_string(const T& v) { return text_of(v); }
+)RT";
+    }
+    if (need_math_) {
+        rt += R"RT(template <class T>
+T kn_min(const T& a, const T& b) { return b < a ? b : a; }
+template <class T>
+T kn_max(const T& a, const T& b) { return a < b ? b : a; }
+template <class T>
+T kn_abs(const T& v) { return v < T(0) ? T(-v) : v; }
+template <class T>
+T kn_pow_int(const T& base, int64_t exp) {
+    if (exp < 0) panic_msg("pow_int: отрицательный показатель степени");
+    T r = T(1);
+    T b = base;
+    int64_t e = exp;
+    while (e > 0) {
+        if (e & 1) r = T(r * b);
+        e >>= 1;
+        if (e) b = T(b * b);
+    }
+    return r;
+}
+)RT";
+    }
+    if (need_sleep_ && !freestanding_) {
+        rt += R"RT(inline void sys_sleep(uint64_t ms) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+}
+)RT";
+    }
+    if (need_args_) {
+        rt += R"RT(// S-1: аргументы программы (без имени программы), main заполняет их.
+inline std::vector<std::string>& program_args_storage() {
+    static std::vector<std::string> a;
+    return a;
+}
+inline void set_program_args(int argc, char** argv) {
+    auto& a = program_args_storage();
+    a.clear();
+    for (int i = 1; i < argc; ++i) a.push_back(argv[i] ? argv[i] : "");
+}
+inline std::vector<std::string> sys_args() { return program_args_storage(); }
+)RT";
+    }
+    if (need_fs_) {
+        rt += R"RT(inline kn__FsResult fs_read(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return kn__FsResult{false, "", "не открыть для чтения: " + path};
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    if (in.bad()) return kn__FsResult{false, "", "ошибка чтения: " + path};
+    return kn__FsResult{true, ss.str(), ""};
+}
+inline kn__FsResult fs_write(const std::string& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) return kn__FsResult{false, "", "не открыть для записи: " + path};
+    out << text;
+    out.flush();
+    if (!out) return kn__FsResult{false, "", "ошибка записи: " + path};
+    return kn__FsResult{true, "", ""};
+}
+inline kn__FsResult fs_append(const std::string& path, const std::string& text) {
+    std::ofstream out(path, std::ios::binary | std::ios::app);
+    if (!out) return kn__FsResult{false, "", "не открыть для добавления: " + path};
+    out << text;
+    out.flush();
+    if (!out) return kn__FsResult{false, "", "ошибка записи: " + path};
+    return kn__FsResult{true, "", ""};
+}
+inline bool fs_exists(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::exists(std::filesystem::path(path), ec);
+}
+)RT";
+    }
+    if (need_str_methods_ || need_list_methods_) {
+        rt += R"RT(inline bool contains(const std::string& s, const std::string& sub) {
+    return s.find(sub) != std::string::npos;
+}
+template <class T, class U>
+bool contains(const std::vector<T>& v, const U& x) {
+    return std::find(v.begin(), v.end(), static_cast<T>(x)) != v.end();
+}
+inline std::string str_trim(const std::string& s) {
+    const char* ws = " \t\r\n";
+    size_t b = s.find_first_not_of(ws);
+    if (b == std::string::npos) return "";
+    size_t e = s.find_last_not_of(ws);
+    return s.substr(b, e - b + 1);
+}
+inline std::string str_replace(const std::string& s, const std::string& from,
+                               const std::string& to) {
+    if (from.empty()) return s;
+    std::string r;
+    size_t p = 0;
+    for (;;) {
+        size_t pos = s.find(from, p);
+        if (pos == std::string::npos) { r += s.substr(p); break; }
+        r += s.substr(p, pos - p);
+        r += to;
+        p = pos + from.size();
+    }
+    return r;
+}
+inline std::vector<std::string> str_split(const std::string& s,
+                                          const std::string& sep) {
+    std::vector<std::string> parts;
+    if (sep.empty()) {
+        for (char c : s) parts.push_back(std::string(1, c));
+        return parts;
+    }
+    size_t p = 0;
+    for (;;) {
+        size_t pos = s.find(sep, p);
+        if (pos == std::string::npos) { parts.push_back(s.substr(p)); break; }
+        parts.push_back(s.substr(p, pos - p));
+        p = pos + sep.size();
+    }
+    return parts;
+}
+inline std::string join_strings(const std::vector<std::string>& v,
+                                const std::string& sep) {
+    std::string r;
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (i) r += sep;
+        r += v[i];
+    }
+    return r;
+}
+)RT";
+    }
+    if (need_map_at_) {
+        rt += R"RT(template <class M>
+auto map_at(M& m, const typename M::key_type& k) -> decltype(m[k]) {
+    // S-5.2: отсутствующий ключ — panic с ключом в сообщении, а не молчаливый 0.
+    auto it = m.find(k);
+    if (it == m.end())
+        panic_msg("нет ключа в словаре: " + text_of(k));
+    return it->second;
+}
+)RT";
     }
     rt += "} // namespace kn\n";
     if (rt != "namespace kn {\n} // namespace kn\n") os_ << rt << "\n";
@@ -633,6 +950,53 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     }
                     return "kn::len(" + gen_expr(e->kids[1].get()) + ")";
                 }
+                // S-фаза: остальные встроенные функции языка -> рантайм kn::.
+                auto kwant = [&](size_t want, const std::string& fname) {
+                    if (e->kids.size() - 1 != want) {
+                        saw_error_ = true;
+                        dg_.error("K2006",
+                                  fname + "() принимает " + std::to_string(want) +
+                                      " аргумент(ов)",
+                                  callee->span)
+                            .emit();
+                        return false;
+                    }
+                    return true;
+                };
+                if (callee->text == "write") {
+                    std::vector<std::string> wargs;
+                    for (size_t i = 1; i < e->kids.size(); ++i)
+                        wargs.push_back(gen_expr(e->kids[i].get()));
+                    return "kn::write(" + join_comma(wargs) + ")";
+                }
+                if (callee->text == "panic") {
+                    if (!kwant(1, "panic")) return "0";
+                    return "kn::panic_msg(" + gen_expr(e->kids[1].get()) + ")";
+                }
+                if (callee->text == "to_int") {
+                    if (!kwant(1, "to_int")) return "0";
+                    return "kn::to_int(" + gen_expr(e->kids[1].get()) + ")";
+                }
+                if (callee->text == "to_string") {
+                    if (!kwant(1, "to_string")) return "0";
+                    return "kn::to_string(" + gen_expr(e->kids[1].get()) + ")";
+                }
+                if (callee->text == "min" || callee->text == "max") {
+                    if (!kwant(2, callee->text)) return "0";
+                    return std::string(callee->text == "min" ? "kn::kn_min("
+                                                             : "kn::kn_max(") +
+                           gen_expr(e->kids[1].get()) + ", " +
+                           gen_expr(e->kids[2].get()) + ")";
+                }
+                if (callee->text == "abs") {
+                    if (!kwant(1, "abs")) return "0";
+                    return "kn::kn_abs(" + gen_expr(e->kids[1].get()) + ")";
+                }
+                if (callee->text == "pow_int") {
+                    if (!kwant(2, "pow_int")) return "0";
+                    return "kn::kn_pow_int(" + gen_expr(e->kids[1].get()) + ", " +
+                           gen_expr(e->kids[2].get()) + ")";
+                }
             }
             if (callee->kind == Expr::Member) {
                 // Методы словаря: m.contains(k), m.remove(k), m.keys(),
@@ -654,7 +1018,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
                                           want,
                                       callee->span)
                                 .hint("у map<K, V> есть: contains(k), remove(k), "
-                                      "keys(), values(), size()")
+                                      "keys(), values(), size(), get_or(k, def)")
                                 .emit();
                         };
                         std::string arg =
@@ -697,13 +1061,26 @@ std::string CodeGen::gen_expr(const Expr* e) {
                                    "for (const auto& kv : " + var +
                                    ") r.push_back(kv.second); return r; }()";
                         }
+                        if (meth == "get_or") {
+                            if (e->kids.size() != 3) {
+                                wrong_args("2 аргумента (ключ, значение по умолчанию)");
+                                return "0";
+                            }
+                            // S-5.1: отсутствующий ключ — default, без panic.
+                            std::string darg = gen_expr(e->kids[2].get());
+                            return "[&]() -> " + vt + " { auto it = " + var +
+                                   ".find(" + arg + "); return it == " + var +
+                                   ".end() ? static_cast<" + vt + ">(" + darg +
+                                   ") : it->second; }()";
+                        }
                         // неизвестный метод словаря — честная ошибка
                         saw_error_ = true;
                         dg_.error("K3001",
                                   "у словаря нет метода '" + meth + "'",
                                   callee->span)
                             .hint("у map<K, V> есть: contains(k), remove(k), "
-                                  "keys(), values(), size(); размер ещё даёт len(m)")
+                                  "keys(), values(), size(), get_or(k, def); "
+                                  "размер ещё даёт len(m)")
                             .emit();
                         return "0";
                     }
@@ -712,6 +1089,75 @@ std::string CodeGen::gen_expr(const Expr* e) {
                 // L-7: len() на любом выражении (строка-вызов, индекс, литерал).
                 if (callee->field == "len" && e->kids.size() == 1) {
                     return "kn::len(" + gen_expr(callee->kids[0].get()) + ")";
+                }
+                // S-3/S-4: методы строк/списков — по имени метода; тип базы
+                // проверяет sema, здесь — число аргументов и честный K2006.
+                {
+                    const std::string& meth = callee->field;
+                    std::vector<std::string> margs;
+                    for (size_t i = 1; i < e->kids.size(); ++i)
+                        margs.push_back(gen_expr(e->kids[i].get()));
+                    auto mwant = [&](size_t want) {
+                        if (margs.size() != want) {
+                            saw_error_ = true;
+                            dg_.error("K2006",
+                                      "метод '" + meth + "' принимает " +
+                                          std::to_string(want) + " аргумент(ов)",
+                                      callee->span)
+                                .emit();
+                            return false;
+                        }
+                        return true;
+                    };
+                    std::string mbase = gen_expr(callee->kids[0].get());
+                    if (meth == "contains") {
+                        if (!mwant(1)) return "0";
+                        return "kn::contains(" + mbase + ", " + margs[0] + ")";
+                    }
+                    if (meth == "starts_with") {
+                        if (!mwant(1)) return "0";
+                        return "(" + mbase + ").starts_with(" + margs[0] + ")";
+                    }
+                    if (meth == "ends_with") {
+                        if (!mwant(1)) return "0";
+                        return "(" + mbase + ").ends_with(" + margs[0] + ")";
+                    }
+                    if (meth == "trim") {
+                        if (!mwant(0)) return "0";
+                        return "kn::str_trim(" + mbase + ")";
+                    }
+                    if (meth == "replace") {
+                        if (!mwant(2)) return "0";
+                        return "kn::str_replace(" + mbase + ", " + margs[0] +
+                               ", " + margs[1] + ")";
+                    }
+                    if (meth == "split") {
+                        if (!mwant(1)) return "0";
+                        return "kn::str_split(" + mbase + ", " + margs[0] + ")";
+                    }
+                    if (meth == "push") {
+                        if (!mwant(1)) return "0";
+                        return mbase + ".push_back(" + margs[0] + ")";
+                    }
+                    if (meth == "pop") {
+                        if (!mwant(0)) return "0";
+                        return "[&]() { auto& b = (" + mbase +
+                               "); if (b.empty()) kn::panic_msg(\"pop() на пустом списке\"); "
+                               "auto v = b.back(); b.pop_back(); return v; }()";
+                    }
+                    if (meth == "clear") {
+                        if (!mwant(0)) return "0";
+                        return mbase + ".clear()";
+                    }
+                    if (meth == "sort") {
+                        if (!mwant(0)) return "0";
+                        return "[&]() { auto& b = (" + mbase +
+                               "); std::sort(b.begin(), b.end()); }()";
+                    }
+                    if (meth == "join") {
+                        if (!mwant(1)) return "0";
+                        return "kn::join_strings(" + mbase + ", " + margs[0] + ")";
+                    }
                 }
                 // Системные вызовы с точкой: console.print(...), sys.exit(...) и т.п.
                 std::string path = dotted_path(callee);
@@ -729,6 +1175,20 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     return "kn::time_now_ms(" + join_comma(args) + ")";
                 if (path == "sys.rnd.next")
                     return "kn::rnd_next(" + join_comma(args) + ")";
+                if (path == "sys.args")
+                    return "kn::sys_args()";
+                if (path == "sys.sleep")
+                    return "kn::sys_sleep(" + join_comma(args) + ")";
+                if (path == "sys.fs.read")
+                    return "kn::fs_read(" + join_comma(args) + ")";
+                if (path == "sys.fs.write")
+                    return "kn::fs_write(" + join_comma(args) + ")";
+                if (path == "sys.fs.append")
+                    return "kn::fs_append(" + join_comma(args) + ")";
+                if (path == "sys.fs.exists")
+                    return "kn::fs_exists(" + join_comma(args) + ")";
+                if (path == "console.read_int")
+                    return "kn::read_int(" + join_comma(args) + ")";
 
                 if (!path.empty()) {
                     saw_error_ = true;
@@ -736,7 +1196,9 @@ std::string CodeGen::gen_expr(const Expr* e) {
                               "системный вызов '" + path + "' не входит в бэкенд",
                               callee->span)
                         .hint("поддерживаются: console.print, console.read_input, "
-                              "console.read_line, sys.exit, sys.time.now, sys.rnd.next")
+                              "console.read_line, console.read_int, sys.exit, "
+                              "sys.time.now, sys.rnd.next, sys.sleep, sys.args, "
+                              "sys.fs.read/write/append/exists")
                         .hint("что-то другое из sys.* — опишите обычной функцией")
                         .emit();
                 } else {
@@ -799,6 +1261,9 @@ std::string CodeGen::gen_expr(const Expr* e) {
             return gen_expr(e->kids[0].get()) + "." + cpp_name(e->field);
         }
         case Expr::Index:
+            if (e->map_read_checked)
+                return "kn::map_at(" + gen_expr(e->kids[0].get()) + ", " +
+                       gen_expr(e->kids[1].get()) + ")";
             return gen_expr(e->kids[0].get()) + "[" + gen_expr(e->kids[1].get()) + "]";
 
         case Expr::ListLit: {
@@ -1178,6 +1643,7 @@ void CodeGen::declare_types(Stmt* root) {
             std::vector<std::string> fields;
             for (const auto& f : s->fields) fields.push_back(f.name);
             struct_fields_[s->name] = fields;
+            if (s->name == "FsResult" && need_fs_) continue; // S-2.1: прелюдная
             trace_line(s->span);
             line("struct " + cpp_name(s->name) + " {");
             ind_++;
@@ -1371,8 +1837,14 @@ void CodeGen::define_entry(Stmt* root) {
     // G-5: у app_entry тоже своя область поверх глобального снимка.
     map_vars_ = map_vars_base_;
     entry_vars_ = entry_vars_base_;
-    line("int main() {");
+    if (need_args_) {
+        // S-1: sys.args() нужен argc/argv; без него сигнатура main прежняя.
+        line("int main(int argc, char** argv) {");
+    } else {
+        line("int main() {");
+    }
     ind_++;
+    if (need_args_) line("kn::set_program_args(argc, argv);");
     if (entry->block) gen_body(entry->block->body);
     // приложение не завершается раньше своих задач
     for (const auto& job : iso_jobs_) {

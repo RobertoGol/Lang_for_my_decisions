@@ -1,0 +1,14 @@
+// S-5: методы словарей + get_or (отсутствующий ключ — default, не panic).
+app_entry {
+    let m: map<string, u32> = ["a": 1];
+    print(m.size);
+    print(m.contains("a"));
+    print(m.contains("b"));
+    print(m.keys()[0]);
+    print(m.values()[0]);
+    print(m.get_or("a", 9));
+    m.remove("a");
+    print(m.contains("a"));
+    print(m.get_or("a", 9));
+    print(len(m));
+}

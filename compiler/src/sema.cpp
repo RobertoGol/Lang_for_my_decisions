@@ -71,13 +71,25 @@ bool is_known_root(const std::string& name) {
     // T-12.2/T-12.3: только реально реализованные модули. Фантазийные
     // корни (net/hw/mem/telemetry/fwr/...) и нереализованный range честно
     // получают K2002 в семантике, а не молчаливый проход до K3001 бэкенда.
-    static const std::set<std::string> roots = {"sys", "console", "print", "len"};
+    static const std::set<std::string> roots = {"sys", "console", "print", "len",
+                                                "write", "panic", "to_int", "to_string",
+                                                "min", "max", "abs", "pow_int"};
     return roots.count(name) != 0;
 }
 
 // T-12.1: сигнатуры реализованных системных вызовов — ОДНО место на всю
 // семантику: число аргументов, тип первого аргумента (если проверяется),
 // тип возврата. Вызовы вне таблицы бэкенд честно отвергает K3001.
+// S-2.1: результат файловых операций — честная структура вместо исключений:
+// ok=false + err непуст означают отказ, text тогда не определён по смыслу.
+TypePtr fs_result_type() {
+    TypePtr t = type_struct("FsResult");
+    t->fields.push_back({"ok", type_bool()});
+    t->fields.push_back({"text", type_string()});
+    t->fields.push_back({"err", type_string()});
+    return t;
+}
+
 struct SysSig {
     const char* path;
     int min_args;
@@ -94,6 +106,13 @@ const SysSig* find_sys_sig(const std::string& path) {
         {"console.print", 1, 1, nullptr, nullptr},
         {"console.read_input", 0, 1, type_string(), type_string()},
         {"console.read_line", 0, 1, type_string(), type_string()},
+        {"console.read_int", 0, 1, type_int(64, "i64", true), type_string()}, // S-6.1
+        {"sys.args", 0, 0, type_list(type_string()), nullptr},                // S-1.1
+        {"sys.sleep", 1, 1, nullptr, type_int(64, "u64")},                    // S-8.1
+        {"sys.fs.read", 1, 1, fs_result_type(), type_string()},               // S-2.2
+        {"sys.fs.write", 2, 2, fs_result_type(), type_string()},
+        {"sys.fs.append", 2, 2, fs_result_type(), type_string()},
+        {"sys.fs.exists", 1, 1, type_bool(), type_string()},
     };
     for (const auto& s : table)
         if (path == s.path) return &s;
@@ -117,6 +136,7 @@ public:
         if (seeded_)
             for (const auto& kv : out_.top_decls)
                 cur()->syms[kv.first] = kv.second;
+        structs_["FsResult"] = fs_result_type(); // S-2.1 (своя struct FsResult перекроет)
         walk_stmt(prog.get());
         pop_scope();
     }
@@ -544,10 +564,42 @@ private:
                         return s->type->fn_ret;
                     if (callee->text == "print") return type_void();
                     if (callee->text == "len") return type_int(32, "u32");
+                    if (callee->text == "to_int") return type_int(64, "i64", true); // S-3.3
+                    if (callee->text == "to_string") return type_string();          // S-3.4
+                    if (callee->text == "panic" || callee->text == "write")
+                        return type_void();                                          // S-9.2/S-10.2
+                    if ((callee->text == "min" || callee->text == "max" ||
+                         callee->text == "abs" || callee->text == "pow_int") &&
+                        e->kids.size() > 1)
+                        return expr_type_of(e->kids[1].get()); // S-7: тип первого аргумента
                     return type_unknown();
                 }
                 if (const SysSig* sig = find_sys_sig(dotted_path(callee)))
                     return sig->ret ? sig->ret : type_void();
+                // S-3/S-4/S-5: возвраты методов строк/списков/словарей по типу базы.
+                if (callee->kind == Expr::Member && !callee->kids.empty()) {
+                    TypePtr bt = expr_type_of(callee->kids[0].get());
+                    const std::string& m = callee->field;
+                    if (bt->kind == Type::String) {
+                        if (m == "contains" || m == "starts_with" || m == "ends_with")
+                            return type_bool();
+                        if (m == "trim" || m == "replace") return type_string();
+                        if (m == "split") return type_list(type_string());
+                        if (m == "len") return type_int(32, "u32");
+                    } else if (bt->kind == Type::List) {
+                        if (m == "pop") return bt->elem ? bt->elem : type_unknown();
+                        if (m == "contains") return type_bool();
+                        if (m == "join") return type_string();
+                        if (m == "len") return type_int(32, "u32");
+                        if (m == "push" || m == "clear" || m == "sort") return type_void();
+                    } else if (bt->kind == Type::Map) {
+                        if (m == "get_or") return bt->val ? bt->val : type_unknown();
+                        if (m == "contains") return type_bool();
+                        if (m == "keys") return type_list(bt->elem ? bt->elem : type_unknown());
+                        if (m == "values") return type_list(bt->val ? bt->val : type_unknown());
+                        if (m == "size") return type_int(64, "u64");
+                    }
+                }
                 return type_unknown();
             }
             case Expr::Index: {
@@ -1131,6 +1183,9 @@ private:
                                           e->kids[1]->span);
                 }
                 walk_expr(e->kids[1].get());
+                // S-5.2: m[k] = v — вставка (нет panic), составные ops читают — panic остаётся.
+                if ((e->text.empty() || e->text == "=") && dst->kind == Expr::Index)
+                    const_cast<Expr*>(dst)->map_read_checked = false;
                 break;
             }
             case Expr::Call: {
@@ -1222,6 +1277,85 @@ private:
                                                   e->kids[1].get(),
                                                   e->kids[1]->span);
                         }
+                    } else if (!callee->kids.empty()) {
+                        // S-3/S-4: методы строк/списков проверяются по известному
+                        // типу базы; неизвестный тип базы не трогаем (бэкенд решит).
+                        TypePtr bt = expr_type_of(callee->kids[0].get());
+                        const std::string& meth = callee->field;
+                        auto want_args = [&](int want, const std::string& spec) {
+                            if ((int)nargs != want) {
+                                dg_.error("K2006",
+                                          "метод '" + meth + "' принимает " + spec +
+                                              ", передано " + std::to_string(nargs),
+                                          e->span)
+                                    .emit();
+                                return false;
+                            }
+                            return true;
+                        };
+                        auto want_str = [&](size_t ai) {
+                            check_expr_assignable(type_string().get(),
+                                                  e->kids[ai + 1].get(),
+                                                  e->kids[ai + 1]->span);
+                        };
+                        if (bt->kind == Type::String) {
+                            if (meth == "len") want_args(0, "0 аргументов");
+                            else if (meth == "contains" || meth == "starts_with" ||
+                                     meth == "ends_with" || meth == "split") {
+                                if (want_args(1, "1 аргумент (строку)")) want_str(0);
+                            } else if (meth == "trim") want_args(0, "0 аргументов");
+                            else if (meth == "replace") {
+                                if (want_args(2, "2 аргумента (строки)")) { want_str(0); want_str(1); }
+                            } else {
+                                dg_.error("K3001", "у строки нет метода '" + meth + "'", callee->span)
+                                    .hint("у string есть: len(), contains(s), starts_with(s), ends_with(s), trim(), replace(a, b), split(s)")
+                                    .emit();
+                            }
+                        } else if (bt->kind == Type::List) {
+                            TypePtr et = bt->elem;
+                            auto want_elem = [&](size_t ai) {
+                                if (et && et->kind != Type::Unknown)
+                                    check_expr_assignable(et.get(), e->kids[ai + 1].get(),
+                                                          e->kids[ai + 1]->span);
+                            };
+                            if (meth == "len" || meth == "pop" || meth == "clear" || meth == "sort")
+                                want_args(0, "0 аргументов");
+                            else if (meth == "push" || meth == "contains") {
+                                if (want_args(1, "1 аргумент (элемент)")) want_elem(0);
+                            } else if (meth == "join") {
+                                if (want_args(1, "1 аргумент (разделитель)")) want_str(0);
+                            } else {
+                                dg_.error("K3001", "у списка нет метода '" + meth + "'", callee->span)
+                                    .hint("у list<T> есть: len(), push(x), pop(), clear(), sort(), join(sep), contains(x)")
+                                    .emit();
+                            }
+                        } else if (bt->kind == Type::Struct &&
+                                   (meth == "len" || meth == "contains" ||
+                                    meth == "starts_with" || meth == "ends_with" ||
+                                    meth == "trim" || meth == "replace" ||
+                                    meth == "split" || meth == "push" ||
+                                    meth == "pop" || meth == "clear" ||
+                                    meth == "sort" || meth == "join" ||
+                                    meth == "get_or" || meth == "size" ||
+                                    meth == "keys" || meth == "values" ||
+                                    meth == "remove")) {
+                            dg_.error("K3001",
+                                      "у структуры '" + bt->name +
+                                          "' нет метода '" + meth + "'",
+                                      callee->span)
+                                .hint("у структур только поля; логику пишите "
+                                      "обычной функцией f(значение, ...)")
+                                .emit();
+                        } else if (bt->kind == Type::Int || bt->kind == Type::Bool ||
+                                   bt->kind == Type::Char) {
+                            dg_.error("K3001",
+                                      "у значения типа '" + type_to_text(bt.get()) +
+                                          "' нет метода '" + meth + "'",
+                                      callee->span)
+                                .hint("методы есть у строки, списка и словаря; "
+                                      "преобразование в строку — функцией to_string(x)")
+                                .emit();
+                        }
                     }
                 }
                 for (size_t i = 1; i < e->kids.size(); ++i) walk_expr(e->kids[i].get());
@@ -1233,6 +1367,15 @@ private:
                 // поддержано, если результат — структура с таким полем;
                 // иначе та же честная K3004 (молчаливого 0 не бывает).
                 if (obj && (obj->kind == Expr::Call || obj->kind == Expr::Index)) {
+                    // S-3/S-4: имя метода (len/trim/push/...) — не поле: его
+                    // проверяет Call-обход по типу базы, здесь не мешаем.
+                    static const std::set<std::string> kMethodNames = {
+                        "len", "contains", "starts_with", "ends_with", "trim",
+                        "replace", "split", "push", "pop", "clear", "sort",
+                        "join", "get_or", "size", "keys", "values", "remove"};
+                    if (kMethodNames.count(e->field)) {
+                        // метод: дальнейшая проверка — в Call-обходе
+                    } else {
                     TypePtr ot2 = expr_type_of(obj);
                     bool struct_has_field = false;
                     if (ot2->kind == Type::Struct) {
@@ -1252,11 +1395,12 @@ private:
                         dg_.error(
                                 "K3004",
                                 "поле/метод на результате вызова или индекса "
-                                "поддержаны только для структур и len()",
+                                "поддержаны только для структур и методов S-3/S-4",
                                 e->span)
                             .hint("сначала сохраните значение в переменную: "
                                   "let сохранённое = нужный_вызов();")
                             .emit();
+                    }
                     }
                 }
                 if (obj->kind == Expr::Ident) {
@@ -1511,7 +1655,14 @@ private:
                 break;
             }
             case Expr::Unary:
+                for (const auto& k : e->kids) walk_expr(k.get());
+                break;
             case Expr::Index:
+                // S-5.2: чтение отсутствующего ключа словаря — panic в рантайме,
+                // не молчаливый 0. Plain `=`-цель ниже флаг снимает (вставка).
+                if (!e->kids.empty() &&
+                    expr_type_of(e->kids[0].get())->kind == Type::Map)
+                    const_cast<Expr*>(e)->map_read_checked = true;
                 for (const auto& k : e->kids) walk_expr(k.get());
                 break;
             case Expr::Num:

@@ -1,0 +1,15 @@
+// S-7 + S-3.3/S-3.4: мини-математика и преобразования.
+app_entry {
+    print(min(3, 7));
+    print(max(3, 7));
+    print(abs(-9));
+    print(abs(9));
+    print(pow_int(2, 10));
+    print(pow_int(3, 0));
+    print(to_int("42"));
+    print(to_int("-5"));
+    print(to_string(42));
+    print(to_string(true));
+    print(to_string('x'));
+    print(to_string(5) + "!");
+}

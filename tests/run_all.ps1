@@ -115,6 +115,7 @@ try {
     DiagExpect 'broken_signed_overflow' 'K2005' 1
     DiagExpect 'broken_char_literal' 'K0012' 1
     DiagExpect 'broken_async' 'K1018' 1
+    DiagExpect 'broken_string_method' 'K3001' 1
 
     # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
     function BuildExpect($name, $code) {
@@ -136,6 +137,30 @@ try {
     $optOut = (& $KINIC opt tests/probes/opt_dead_scope.vc 2>&1 | Out-String)
     $nVictim = ([regex]::Matches($optOut, [regex]::Escape("мёртвый код: 'victim'"))).Count
     if ($nVictim -eq 1) { Ok 'opt_dead_scope (scope x1)' } else { Bad "opt_dead_scope (scope: ждали 1, получили $nVictim)" }
+
+    # S: рантайм-поведение (panic/ключи/stdin/exit) — свои проверки вместо точного stdout
+    function BuildOne($name) {
+        $dir = Join-Path $WORK "custom_$name"
+        New-Item -ItemType Directory -Force $dir | Out-Null
+        Copy-Item "tests/probes/$name.vc" (Join-Path $dir 'prog.vc')
+        Push-Location $dir
+        & $KINIC build prog.vc -o prog *> $null
+        $built = ($LASTEXITCODE -eq 0)
+        Pop-Location
+        if ($built) { return (Join-Path $dir 'prog') } else { return $null }
+    }
+    $p = BuildOne 'panic_probe'
+    if ($p) { $out = (& $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
+    if ($p -and $rc -ne 0 -and $out -match 'panic:') { Ok 'panic_probe (panic exit)' } else { Bad "panic_probe (panic exit: rc=$rc)" }
+    $p = BuildOne 'missing_key'
+    if ($p) { $out = (& $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
+    if ($p -and $rc -ne 0 -and $out -match 'нет ключа' -and $out -notmatch 'after') { Ok 'missing_key (panic S-5.2)' } else { Bad "missing_key (panic S-5.2: rc=$rc)" }
+    $p = BuildOne 'read_int_probe'
+    if ($p) { $out = ('41' | & $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
+    if ($p -and $rc -eq 0 -and $out -match '42') { Ok 'read_int_probe (stdin)' } else { Bad "read_int_probe (stdin: rc=$rc)" }
+    $p = BuildOne 'sys_exit_probe'
+    if ($p) { $out = (& $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
+    if ($p -and $rc -eq 4 -and $out -match 'before' -and $out -notmatch 'after') { Ok 'sys_exit_probe (exit 4)' } else { Bad "sys_exit_probe (exit 4: rc=$rc)" }
 
     # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты
 

@@ -96,6 +96,12 @@ private:
     // Что реально используется в проекте — по этим флагам печатается прелюдия.
     bool need_print_ = false, need_len_ = false, need_read_ = false;
     bool need_exit_ = false, need_time_ = false, need_rnd_ = false;
+    // Фаза S: stdlib-прелюдия по факту использования.
+    bool need_write_ = false, need_panic_ = false, need_to_int_ = false,
+         need_to_string_ = false, need_math_ = false, need_args_ = false,
+         need_fs_ = false, need_sleep_ = false, need_read_int_ = false,
+         need_str_methods_ = false, need_list_methods_ = false,
+         need_map_at_ = false;
     bool need_thread_ = false;
     bool need_string_ = false, need_vector_ = false, need_array_ = false,
          need_map_ = false;
