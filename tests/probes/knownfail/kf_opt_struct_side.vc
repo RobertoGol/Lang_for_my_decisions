@@ -1,0 +1,7 @@
+// expect-mode: run-exact SIDE
+struct P { x: u32; }
+fn side() -> u32 { print("SIDE"); return 1; }
+app_entry {
+    let p = P{x: side()};
+    print("done");
+}

@@ -923,8 +923,38 @@ void CodeGen::gen_stmt(Stmt* s) {
                 if (s->type->kind == TypeExpr::Map)
                     map_vars_[s->name] = type_str(s->type->elem.get()) + '\x1F' +
                                          type_str(s->type->val.get());
-                line(kw + t + " " + s->name + " = " +
-                     (s->init ? gen_expr(s->init.get()) : "{}") + ";");
+                std::string init_s;
+                if (s->init && s->type->kind == TypeExpr::Array &&
+                    s->init->kind == Expr::ListLit) {
+                    // F-2: std::array — агрегат с единственным членом-массивом,
+                    // поэтому литерал требует двойных скобок на КАЖДЫЙ слой:
+                    // array<array<T,3>,2> = { { {1,2,3} }, { {4,5,6} } }.
+                    // Одинарные скобки g++ отвергает «too many initializers»
+                    // (проверено standalone-пробами на глубинах 1/2/3).
+                    std::function<std::string(const TypeExpr*, const Expr*)> gen_arr =
+                        [&](const TypeExpr* tt, const Expr* ee) -> std::string {
+                        std::string out = "{ {";
+                        if (ee && ee->kind == Expr::ListLit) {
+                            bool first = true;
+                            for (const auto& kid : ee->kids) {
+                                if (!first) out += ", ";
+                                first = false;
+                                if (tt && tt->elem &&
+                                    tt->elem->kind == TypeExpr::Array &&
+                                    kid->kind == Expr::ListLit)
+                                    out += gen_arr(tt->elem.get(), kid.get());
+                                else
+                                    out += gen_expr(kid.get());
+                            }
+                        }
+                        out += "} }";
+                        return out;
+                    };
+                    init_s = gen_arr(s->type.get(), s->init.get());
+                } else {
+                    init_s = s->init ? gen_expr(s->init.get()) : "{}";
+                }
+                line(kw + t + " " + s->name + " = " + init_s + ";");
             } else if (s->init && s->init->kind == Expr::ListLit) {
                 // список без типа: выведем тип из первого элемента
                 std::string elem = "int64_t";

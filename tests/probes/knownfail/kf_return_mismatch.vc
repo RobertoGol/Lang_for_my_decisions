@@ -1,0 +1,3 @@
+// expect-mode: check-fail
+fn f() -> u32 { return "строка"; }
+app_entry { print(f()); }

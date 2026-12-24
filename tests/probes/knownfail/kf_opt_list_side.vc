@@ -1,0 +1,6 @@
+// expect-mode: run-exact SIDE
+fn side() -> u32 { print("SIDE"); return 1; }
+app_entry {
+    let xs = [side()];
+    print("done");
+}

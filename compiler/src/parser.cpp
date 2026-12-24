@@ -75,6 +75,7 @@ private:
     const std::vector<Token>& toks_;
     DiagnosticEngine& dg_;
     size_t i_ = 0;
+    bool pushback_gt_ = false;  // F-1: второй '>' от расщеплённого '>>'
     std::vector<SourceLocation> braces_; // стек открытых '{'
 
     // ---- служебные ----
@@ -137,6 +138,16 @@ private:
         return got;
     }
 
+    // F-1: закрывающий '>' типа. Лексер склеивает '>>' в один токен Shr,
+    // а во вложенных дженериках это два '>' подряд ('list<list<u32>>'):
+    // первый съедаем из Shr, второй откладываем в pushback_gt_.
+    // В выражениях '>>' не трогаем — там это честный сдвиг вправо.
+    void expect_gt(const std::string& what) {
+        if (pushback_gt_) { pushback_gt_ = false; return; }
+        if (check(Tok::Shr)) { pushback_gt_ = true; advance(); return; }
+        expect(Tok::Gt, what);
+    }
+
     // ---- типы ----
 
     bool is_type_start(const Token& t) const {
@@ -197,7 +208,7 @@ private:
                 ty->kind = TypeExpr::List;
                 expect(Tok::Lt, "'<' в list<T>", "let list<string> items = [\"a\"];");
                 ty->elem = parse_type();
-                expect(Tok::Gt, "'>' закрывающий list<T>");
+                expect_gt( "'>' закрывающий list<T>");
                 break;
             }
 
@@ -210,7 +221,7 @@ private:
                 expect(Tok::Comma, "',' между ключом и значением в map<K, V>",
                        "let map<string, u32> цены = [\"хлеб\": 50];");
                 ty->val = parse_type();   // значение
-                expect(Tok::Gt, "'>' закрывающий map<K, V>");
+                expect_gt( "'>' закрывающий map<K, V>");
                 break;
             }
 
@@ -232,14 +243,18 @@ private:
             }
         }
 
-        // Массив: u32[1024]
+        // Массивы: u32[1024], u32[2][3]. Размеры слева направо — снаружи
+        // внутрь: u32[2][3] есть array<array<u32,3>,2>. Базовый тип обязан
+        // уйти в самый глубокий elem — раньше kind перезаписывался, elem
+        // оставался nullptr, codegen выдавал std::array<auto, N>, а
+        // sema/LSP дёргали nullptr (F-2).
         if (check(Tok::LBracket)) {
-            advance();
-            ty->kind = TypeExpr::Array;
-            const Token& n = expect(Tok::Number, "длина массива");
-            // Честная проверка B-08: strtoul молча обрезал переполнение
-            // (99999999999 превращался в мусор) — теперь честная диагностика.
-            {
+            std::vector<uint32_t> dims;
+            while (check(Tok::LBracket)) {
+                advance();
+                const Token& n = expect(Tok::Number, "длина массива");
+                // Честная проверка B-08: strtoul молча обрезал переполнение
+                // (99999999999 превращался в мусор) — теперь честная диагностика.
                 unsigned long long v = 0;
                 bool overflow = false;
                 try {
@@ -257,10 +272,24 @@ private:
                         .emit();
                     v = 0;
                 }
-                ty->array_len = (uint32_t)v;
+                dims.push_back((uint32_t)v);
+                expect(Tok::RBracket, "']' после длины массива");
             }
-            expect(Tok::RBracket, "']' после длины массива");
+            // ty сейчас — базовый тип: оборачиваем слоями изнутри наружу
+            Span base_span = ty->span;
+            auto cur = std::make_unique<TypeExpr>();
+            *cur = std::move(*ty);
+            for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+                auto node = std::make_unique<TypeExpr>();
+                node->kind = TypeExpr::Array;
+                node->array_len = *it;
+                node->elem = std::move(cur);
+                node->span = base_span;
+                cur = std::move(node);
+            }
+            *ty = std::move(*cur);
         }
+
 
         ty->span.end = prev_end();
         return ty;
@@ -297,6 +326,20 @@ private:
 
         if (match(Tok::Assign)) {
             st->init = parse_expr();
+            // F-2/K1015: длина литерала обязана совпадать с заявленной
+            // длиной массива, иначе на std::array<...,N> = {..} упадём в g++.
+            if (st->type && st->type->kind == TypeExpr::Array && st->init &&
+                st->init->kind == Expr::ListLit &&
+                st->init->kids.size() != st->type->array_len) {
+                dg_.error("K1015",
+                          "длина литерала (" + std::to_string(st->init->kids.size()) +
+                              ") не совпадает с заявленной длиной массива (" +
+                              std::to_string(st->type->array_len) + ")",
+                          st->init->span)
+                    .hint("массив хранит ровно столько элементов, сколько указано в типе")
+                    .fix("как должно выглядеть:", "let u32[3] буфер = [1, 2, 3];")
+                    .emit();
+            }
         } else if (is_const) {
             dg_.error("K1007", "константа '" + st->name + "' объявлена без значения", span_of(peek()))
                 .hint("const — значение, которое никогда не меняется; ему нужно присвоение")
