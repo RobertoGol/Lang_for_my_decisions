@@ -317,19 +317,50 @@ bool stdout_is_tty() { return KINIC_ISATTY(KINIC_FILENO(stdout)) != 0; }
 void print_help(std::ostream& os) {
     os << "kinic — компилятор KINII (VOID-Core v3)\n"
        << "\n"
-       << "Использование:\n"
-       << "  kinic lex <файлы...>      разбор на токены (отладка лексера)\n"
-       << "  kinic check <файлы...>    проверить проект (лексер + парсер + семантика)\n"
-       << "  kinic opt <файлы...>      оптимизировать с отчётом «что и почему»\n"
-       << "  kinic build <файлы...>    собрать exe: [-o имя] [--cxx путь] (g++ внутри)\n"
-       << "  kinic lsp                 языковой сервер для VS Code (stdio)\n"
-       
-"  kinic fmt <files...>      format: print to stdout; with -i -- in place\n"
-   << "  kinic version             версия компилятора\n"
+       << "Быстрый старт:\n"
+       << "  kinic check demo.vc           проверить файл\n"
+       << "  kinic build demo.vc -o demo   собрать программу demo\n"
+       << "  kinic run demo.vc -- a b      собрать и запустить (a b — программе)\n"
        << "\n"
-       << "Флаги:\n"
-       << "  --no-color                отключить цвета (иначе: авто)\n"
-       << "  --color                   включить цвета принудительно\n";
+       << "Команды:\n"
+       << "  kinic lex <файлы...>          разбор на токены (отладка лексера)\n"
+       << "  kinic check <файлы...>        проверить код: лексер + парсер + семантика\n"
+       << "  kinic opt <файлы...>          оптимизировать с отчётом «что и почему»\n"
+       << "  kinic build <файлы...>        собрать программу (внутри — g++)\n"
+       << "  kinic run <файлы...> [-- args...]\n"
+       << "                                собрать и запустить; всё после -- идёт\n"
+       << "                                программе, её код выхода — код выхода kinic\n"
+       << "  kinic test [подстрока]        прогнать регрессионный харнесс; с аргументом —\n"
+       << "                                только тесты, чьё имя его содержит\n"
+       << "  kinic fmt <файлы...> [-i]     форматировать: в stdout, с -i — на месте;\n"
+       << "                                битый код не трогаем (файл остаётся как был)\n"
+       << "  kinic lsp                     языковой сервер для VS Code (stdio)\n"
+       << "  kinic version                 версия компилятора\n"
+       << "  kinic help                    эта справка\n"
+       << "\n"
+       << "Флаги build и run:\n"
+       << "  -o <имя>                      (только build) имя выходного файла\n"
+       << "  --cxx <путь>                  внешний компилятор C++ (или env KINII_CXX)\n"
+       << "  --target <host|win|linux>     (только build) профиль артефакта; пока влияет\n"
+       << "                                на суффикс .exe: win — с .exe, linux — без\n"
+       << "  --tiny                        профиль -O1 без исключений и RTTI\n"
+       << "  --freestanding                сборка без CRT (только kernel32)\n"
+       << "  --no-opt                      без оптимизатора\n"
+       << "  --force                       собрать заново, даже если C++ не менялся\n"
+       << "\n"
+       << "Общие флаги (до --):\n"
+       << "  --no-color                    отключить цвета (иначе: авто)\n"
+       << "  --color                       включить цвета принудительно\n"
+       << "\n"
+       << "Без файлов check/opt/build/run работают по project.kinii:\n"
+       << "  files: util.vc, src/**/*.vc   общие файлы (можно папки и глобы)\n"
+       << "  entry: demo.vc // вход        своя программа на каждый entry\n"
+       << "\n"
+       << "Коды выхода:\n"
+       << "  0  всё хорошо\n"
+       << "  1  ошибки в коде (диагностики компилятора)\n"
+       << "  2  ошибка использования (неверные аргументы)\n"
+       << "  3  внутренний сбой (нет внешнего компилятора, не запустилась программа)\n";
 }
 
 // Форматтер: при inplace — пишем на место, иначе печатаем в stdout.
@@ -845,6 +876,161 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
     return 0;
 }
 
+// Запуск программы с наследованием stdio (kinic run / kinic test).
+// Возврат: код выхода программы; -1 — не запустилась (spawn_errno задан).
+int run_program(const std::vector<std::string>& argv, int& spawn_errno) {
+    spawn_errno = 0;
+#ifdef _WIN32
+    std::string cmdline;
+    for (size_t i = 0; i < argv.size(); ++i) {
+        if (i) cmdline += ' ';
+        cmdline += quote_arg_win(argv[i]);
+    }
+    STARTUPINFOA si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    BOOL ok = CreateProcessA(nullptr, cmdline.data(), nullptr, nullptr, TRUE, 0,
+                             nullptr, nullptr, &si, &pi);
+    if (!ok) { spawn_errno = static_cast<int>(GetLastError()); return -1; }
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+    return static_cast<int>(code);
+#else
+    int errpipe[2];
+    if (pipe(errpipe) != 0) { spawn_errno = errno; return -1; }
+    fcntl(errpipe[1], F_SETFD, FD_CLOEXEC);
+    pid_t pid = fork();
+    if (pid < 0) {
+        spawn_errno = errno;
+        close(errpipe[0]);
+        close(errpipe[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(errpipe[0]);
+        std::vector<char*> args;
+        args.reserve(argv.size() + 1);
+        for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        execvp(args[0], args.data());
+        int e = errno;
+        ssize_t w = write(errpipe[1], &e, sizeof(e));
+        (void)w;
+        _exit(127);
+    }
+    close(errpipe[1]);
+    int child_errno = 0;
+    ssize_t got = read(errpipe[0], &child_errno, sizeof(child_errno));
+    close(errpipe[0]);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) break;
+    }
+    if (got == static_cast<ssize_t>(sizeof(child_errno))) {
+        spawn_errno = child_errno;
+        return -1;
+    }
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return 1;
+#endif
+}
+
+// kinic run: собрать (под хост) и запустить; код выхода программы
+// становится кодом выхода kinic (B-4.1/B-4.2).
+int cmd_run(const std::vector<std::string>& files,
+            const std::vector<std::string>& prog_args,
+            bool color, bool tiny, bool freestanding, bool optimize,
+            const std::string& cxx, bool force) {
+    std::string exe;
+    int rc = cmd_build(files, "", color, tiny, freestanding, optimize, cxx,
+                       Target::Host, force, &exe);
+    if (rc != 0) return rc;
+    if (exe.empty()) {
+        std::cerr << "kinic run: не знаю, какой файл запускать\n";
+        return 3;
+    }
+    std::vector<std::string> argv{exe};
+    argv.insert(argv.end(), prog_args.begin(), prog_args.end());
+    int spawn_errno = 0;
+    int code = run_program(argv, spawn_errno);
+    if (code < 0) {
+        std::cerr << "kinic run: не могу запустить " << exe << ": "
+                  << std::strerror(spawn_errno) << "\n";
+        return 3;
+    }
+    return code;
+}
+
+std::string exe_dir_of() {
+#ifdef _WIN32
+    char buf[MAX_PATH];
+    DWORD n = GetModuleFileNameA(nullptr, buf, MAX_PATH);
+    if (n == 0) return "";
+    std::string p(buf, n);
+    size_t slash = p.find_last_of("\\/");
+    return slash == std::string::npos ? "" : p.substr(0, slash);
+#else
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::read_symlink("/proc/self/exe", ec);
+    if (ec) return "";
+    return p.parent_path().string();
+#endif
+}
+
+// kinic test [фильтр]: регрессионный харнесс tests/run_all.* (B-5).
+// Скрипт ищем: в текущей папке, рядом с kinic, папкой выше kinic.
+int cmd_test(const std::string& filter) {
+#ifdef _WIN32
+    const char* script_rel = "tests/run_all.ps1";
+#else
+    const char* script_rel = "tests/run_all.sh";
+#endif
+    std::vector<std::string> candidates{script_rel};
+    std::string ed = exe_dir_of();
+    if (!ed.empty()) {
+        candidates.push_back(ed + "/" + script_rel);
+        candidates.push_back(ed + "/../" + script_rel);
+    }
+    std::string script;
+    for (const auto& c : candidates) {
+        std::error_code ec;
+        if (std::filesystem::exists(c, ec)) { script = c; break; }
+    }
+    if (script.empty()) {
+        std::cerr << "kinic test: не нашёл харнесс (tests/run_all.*) — ни в текущей папке, "
+                     "ни рядом с kinic\n"
+                  << "  запустите из корня репозитория или положите kinic рядом с tests/\n";
+        return 2;
+    }
+#ifdef _WIN32
+    std::vector<std::string> argv{"pwsh", "-File", script};
+#else
+    std::vector<std::string> argv{"bash", script};
+#endif
+    if (!filter.empty()) argv.push_back(filter);
+    int spawn_errno = 0;
+    int rc = run_program(argv, spawn_errno);
+    if (rc < 0) {
+#ifdef _WIN32
+        argv[0] = "powershell"; // pwsh нет — классический PowerShell 5.1
+        rc = run_program(argv, spawn_errno);
+        if (rc < 0) {
+            std::cerr << "kinic test: не найден ни pwsh, ни powershell — поставьте PowerShell\n";
+            return 3;
+        }
+#else
+        std::cerr << "kinic test: не могу запустить bash: "
+                  << std::strerror(spawn_errno) << "\n";
+        return 3;
+#endif
+    }
+    return rc;
+}
+
 } // namespace
 
 namespace kinii { int cmd_lsp(); } // lsp.cpp: LSP-сервер поверх stdio
@@ -858,9 +1044,13 @@ int main(int argc, char** argv) {
     bool color = stdout_is_tty();
     std::vector<std::string> positional;
 
+    // Глобальные --color/--no-color действуют только до '--': дальше —
+    // аргументы программы (kinic run ... -- --color) не трогаем.
+    bool after_dd = false;
     for (const auto& a : args) {
-        if (a == "--no-color") color = false;
-        else if (a == "--color") color = true;
+        if (!after_dd && a == "--") { after_dd = true; positional.push_back(a); continue; }
+        if (!after_dd && a == "--no-color") color = false;
+        else if (!after_dd && a == "--color") color = true;
         else positional.push_back(a);
     }
 
@@ -938,6 +1128,8 @@ int main(int argc, char** argv) {
         bool tiny = false;
         bool freestanding = false;
         bool no_opt = false;
+        bool force = false;
+        Target target = Target::Host;
         std::string cxx;
         std::vector<std::string> files;
         for (size_t i = 1; i < positional.size(); ++i) {
@@ -951,6 +1143,14 @@ int main(int argc, char** argv) {
                 cxx = positional[++i];
             } else if (positional[i] == "--no-opt") {
                 no_opt = true;
+            } else if (positional[i] == "--force") {
+                force = true;
+            } else if (positional[i] == "--target" && i + 1 < positional.size()) {
+                if (!parse_target(positional[++i], target)) {
+                    std::cerr << "kinic build: неизвестный таргет '" << positional[i]
+                              << "' (подходит: host, win, linux)\n";
+                    return 2;
+                }
             } else {
                 files.push_back(positional[i]);
             }
@@ -968,7 +1168,8 @@ int main(int argc, char** argv) {
                 for (const auto& e : prefixed(dir, pr.entries)) {
                     std::vector<std::string> one = prefixed(dir, pr.lib);
                     one.push_back(e);
-                    int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt, cxx);
+                    int rc = cmd_build(one, this_out, color, tiny, freestanding, !no_opt, cxx,
+                                       target, force);
                     if (rc != 0) return rc;
                 }
                 return 0;
@@ -983,7 +1184,72 @@ int main(int argc, char** argv) {
             std::cerr << "kinic build: укажите хотя бы один файл\n";
             return 2;
         }
-        return cmd_build(files, out, color, tiny, freestanding, !no_opt, cxx);
+        return cmd_build(files, out, color, tiny, freestanding, !no_opt, cxx, target, force);
+    }
+
+    if (cmd == "run") {
+        bool tiny = false;
+        bool freestanding = false;
+        bool no_opt = false;
+        bool force = false;
+        std::string cxx;
+        std::vector<std::string> files, prog_args;
+        bool after_dashdash = false;
+        for (size_t i = 1; i < positional.size(); ++i) {
+            const std::string& a = positional[i];
+            if (after_dashdash) { prog_args.push_back(a); continue; }
+            if (a == "--") after_dashdash = true;
+            else if (a == "--tiny") tiny = true;
+            else if (a == "--freestanding") freestanding = true;
+            else if (a == "--no-opt") no_opt = true;
+            else if (a == "--force") force = true;
+            else if (a == "--cxx" && i + 1 < positional.size()) cxx = positional[++i];
+            else if (a == "--target") {
+                std::cerr << "kinic run: --target не нужен — run всегда собирает под хост\n";
+                return 2;
+            }
+            else if (!a.empty() && a[0] == '-' && a != "-") {
+                std::cerr << "kinic run: неизвестный флаг '" << a << "' (см. kinic help)\n";
+                return 2;
+            }
+            else files.push_back(a);
+        }
+        // без файлов — по project.kinii, но entry обязан быть ровно один
+        if (files.empty() || (files.size() == 1 && is_existing_dir(files[0]))) {
+            std::string dir = files.empty() ? "." : files[0];
+            KiniiProject pr = load_project_file(dir);
+            if (pr.found && pr.entries.size() == 1) {
+                std::vector<std::string> one = prefixed(dir, pr.lib);
+                one.push_back(prefixed(dir, pr.entries)[0]);
+                return cmd_run(one, prog_args, color, tiny, freestanding, !no_opt, cxx, force);
+            }
+            if (pr.found) {
+                std::cerr << "kinic run: в проекте несколько entry — укажите файл явно\n";
+                return 2;
+            }
+            if (files.empty()) {
+                std::cerr << "kinic run: укажите файлы или создайте project.kinii с одним entry\n";
+                return 2;
+            }
+            files.clear();
+        }
+        if (files.empty()) {
+            std::cerr << "kinic run: укажите хотя бы один файл\n";
+            return 2;
+        }
+        return cmd_run(files, prog_args, color, tiny, freestanding, !no_opt, cxx, force);
+    }
+
+    if (cmd == "test") {
+        std::string filter;
+        if (positional.size() == 2) filter = positional[1];
+        else if (positional.size() == 3 && positional[1] == "--") filter = positional[2];
+        else if (positional.size() > 1) {
+            std::cerr << "kinic test: максимум один аргумент — подстрока имени теста\n"
+                      << "  пример: kinic test demo\n";
+            return 2;
+        }
+        return cmd_test(filter);
     }
 
     if (cmd == "fmt") {
