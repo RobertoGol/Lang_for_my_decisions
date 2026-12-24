@@ -112,6 +112,9 @@ try {
     DiagExpect 'broken_bin_digit' 'K0003' 1
     DiagExpect 'broken_unclosed' 'K1008' 1
     DiagExpect 'broken_nested_fn' 'K2024' 1
+    DiagExpect 'broken_signed_overflow' 'K2005' 1
+    DiagExpect 'broken_char_literal' 'K0012' 1
+    DiagExpect 'broken_async' 'K1018' 1
 
     # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
     function BuildExpect($name, $code) {
@@ -127,7 +130,7 @@ try {
     }
     BuildExpect 'two_entries' 'K3002'
     BuildExpect 'no_entry' 'K4005'
-    BuildExpect 'dead_forbidden' 'K3004'
+    BuildExpect 'dead_forbidden' 'K3001'
 
     # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
     $optOut = (& $KINIC opt tests/probes/opt_dead_scope.vc 2>&1 | Out-String)

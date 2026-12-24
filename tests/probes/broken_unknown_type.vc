@@ -1,2 +1,2 @@
 // Негатив: неизвестное имя типа обязано отклоняться check (K2009 или аналог).
-app_entry { let i32 x = 5; print(x); }
+app_entry { let z64 x = 5; print(x); }

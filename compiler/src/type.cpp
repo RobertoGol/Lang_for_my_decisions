@@ -26,14 +26,19 @@ TypePtr type_bool() {
     static const TypePtr t = make(Type::Bool);
     return t;
 }
+TypePtr type_char() {
+    static const TypePtr t = make(Type::Char);
+    return t;
+}
 TypePtr type_string() {
     static const TypePtr t = make(Type::String);
     return t;
 }
-TypePtr type_int(int bits, const std::string& name) {
+TypePtr type_int(int bits, const std::string& name, bool is_signed) {
     auto t = make(Type::Int);
     t->int_bits = bits;
     t->name = name;
+    t->is_signed = is_signed;
     return t;
 }
 TypePtr type_cell(const std::string& mod) {
@@ -90,10 +95,15 @@ TypePtr resolve_type(const TypeExpr* t) {
             if (n == "u16") return type_int(16, n);
             if (n == "u32") return type_int(32, n);
             if (n == "u64") return type_int(64, n);
+            if (n == "i8") return type_int(8, n, true);
+            if (n == "i16") return type_int(16, n, true);
+            if (n == "i32") return type_int(32, n, true);
+            if (n == "i64") return type_int(64, n, true);
             if (n == "ptr") return type_int(64, n);
             if (n == "v_addr") return type_int(64, n);
             if (n == "v_word") return type_int(32, n);
             if (n == "bool") return type_bool();
+            if (n == "char") return type_char();
             if (n == "string") return type_string();
             return type_struct(n); // имя структуры (или мусор — валидация в T-6)
         }
@@ -115,10 +125,11 @@ bool types_equal(const Type& a, const Type& b) {
         case Type::Unknown:
         case Type::Void:
         case Type::Bool:
+        case Type::Char:
         case Type::String:
             return true;
         case Type::Int:
-            return a.int_bits == b.int_bits;
+            return a.int_bits == b.int_bits && a.is_signed == b.is_signed;
         case Type::Cell:
             return true; // модификатор на равенство типов не влияет
         case Type::Struct:
@@ -167,6 +178,7 @@ uint32_t type_byte_size(const Type* t) {
     if (!t) return 0;
     switch (t->kind) {
         case Type::Bool:
+        case Type::Char:
             return 1;
         case Type::Int:
             return (uint32_t)(t->int_bits / 8);
@@ -182,6 +194,7 @@ std::string type_to_text(const Type* t) {
     switch (t->kind) {
         case Type::Void: return "void";
         case Type::Bool: return "bool";
+        case Type::Char: return "char";
         case Type::String: return "string";
         case Type::Int:
             return t->name.empty() ? ("u" + std::to_string(t->int_bits)) : t->name;

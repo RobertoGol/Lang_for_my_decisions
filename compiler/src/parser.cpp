@@ -158,8 +158,9 @@ private:
     bool is_type_start(const Token& t) const {
         switch (t.type) {
             case Tok::TyU8: case Tok::TyU16: case Tok::TyU32: case Tok::TyU64:
-            case Tok::TyString: case Tok::TyBool: case Tok::TyPtr:
+            case Tok::TyString: case Tok::TyBool: case Tok::TyPtr: case Tok::TyChar:
             case Tok::TyVWord: case Tok::TyVAddr: case Tok::TyList: case Tok::TyMap:
+            case Tok::TyI8: case Tok::TyI16: case Tok::TyI32: case Tok::TyI64:
             case Tok::KwCell:
             case Tok::Ident:
                 return true;
@@ -177,6 +178,8 @@ private:
             case Tok::TyU8: case Tok::TyU16: case Tok::TyU32: case Tok::TyU64:
             case Tok::TyString: case Tok::TyBool: case Tok::TyPtr:
             case Tok::TyVWord: case Tok::TyVAddr:
+            case Tok::TyI8: case Tok::TyI16: case Tok::TyI32: case Tok::TyI64:
+            case Tok::TyChar:
                 advance();
                 ty->kind = TypeExpr::Named;
                 ty->name = t.text;
@@ -364,7 +367,15 @@ private:
         for (;;) {
             if (match(Tok::KwPub)) st->is_pub = true;
             else if (match(Tok::KwPriv)) st->is_priv = true;
-            else if (match(Tok::KwAsync)) st->is_async = true;
+            else if (match(Tok::KwAsync)) {
+                st->is_async = true;
+                dg_.error("K1018",
+                          "'async' удалён из языка (ADR-002): асинхронности "
+                          "как модификатора больше нет",
+                          span_of(peek()))
+                    .hint("параллелизм — через node/isolate; обычная функция пишется без async")
+                    .emit();
+            }
             else if (match(Tok::KwEntry)) st->is_entry = true;
             else if (match(Tok::KwHandler)) st->is_handler = true;
             else break;
@@ -522,7 +533,17 @@ private:
         st->span.begin = kw.begin;
         st->name = expect(Tok::Ident, "имя переменной цикла").text;
         expect(Tok::KwIn, "'in' в цикле for", "for item in items { ... }");
-        st->kids.push_back(parse_expr());
+        ExprP first = parse_expr();
+        if (check(Tok::DotDot) || check(Tok::DotDotEq)) {
+            // L-6: диапазон lo..hi / lo..=hi.
+            st->range_incl = check(Tok::DotDotEq);
+            advance();
+            st->is_range = true;
+            if (first) st->kids.push_back(std::move(first));
+            st->kids.push_back(parse_expr());
+        } else if (first) {
+            st->kids.push_back(std::move(first));
+        }
         st->body.push_back(parse_block());
         st->span = span_loc(st->span.begin, prev_end());
         return st;
@@ -838,11 +859,20 @@ private:
     ExprP parse_assign() {
         ExprP lhs = parse_pipeline();
         if (!lhs) return nullptr;
-        if (check(Tok::Assign)) {
+        // L-4: составные присваивания x += 1 (оператор — в text узла Assign).
+        std::string op;
+        if (check(Tok::Assign)) op = "=";
+        else if (check(Tok::PlusEq)) op = "+=";
+        else if (check(Tok::MinusEq)) op = "-=";
+        else if (check(Tok::StarEq)) op = "*=";
+        else if (check(Tok::SlashEq)) op = "/=";
+        else if (check(Tok::PercentEq)) op = "%=";
+        if (!op.empty()) {
             advance();
             if (lhs->kind != Expr::Ident && lhs->kind != Expr::Member &&
                 lhs->kind != Expr::Index) {
-                dg_.error("K1005", "слева от '=' должна быть переменная, поле или элемент",
+                dg_.error("K1005",
+                          "слева от '" + op + "' должна быть переменная, поле или элемент",
                           lhs->span)
                     .hint("примеры: count = 5;   point.x = 1;   map[\"k\"] = 2;")
                     .emit();
@@ -850,7 +880,7 @@ private:
             ExprP rhs = parse_assign();
             if (!rhs) return nullptr;
             auto e = std::make_unique<Expr>(Expr::Assign);
-            e->text = "=";
+            e->text = op;
             e->span = span_join(lhs->span, rhs->span);
             e->kids.push_back(std::move(lhs));
             e->kids.push_back(std::move(rhs));
@@ -1128,6 +1158,13 @@ private:
             case Tok::String: {
                 advance();
                 auto e = std::make_unique<Expr>(Expr::Str);
+                e->text = t.value;
+                e->span = span_of(t);
+                return e;
+            }
+            case Tok::CharLit: {
+                advance();
+                auto e = std::make_unique<Expr>(Expr::Char);
                 e->text = t.value;
                 e->span = span_of(t);
                 return e;

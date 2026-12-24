@@ -25,7 +25,8 @@ struct Type {
         Unknown,  // тип не вычислен (неизвестное имя, пустой литерал и т.п.)
         Void,
         Bool,
-        Int,      // name: "u8"/"u16"/"u32"/"u64"/"ptr"/"v_word"/"v_addr"
+        Char,     // L-2: один байт-символ; индексация строки даёт Char
+        Int,      // name: "u8"/"u16"/"u32"/"u64"/"i8".."i64"/"ptr"/"v_word"/"v_addr"
         String,
         List,     // elem
         Map,      // elem=ключ, val=значение
@@ -39,6 +40,7 @@ struct Type {
     Kind kind = Unknown;
     std::string name;
     int int_bits = 0;       // Int: 8/16/32/64
+    bool is_signed = false; // Int: i8..i64 (L-1) против u8..u64
     uint32_t array_len = 0; // Array
     std::shared_ptr<Type> elem;
     std::shared_ptr<Type> val;
@@ -56,8 +58,9 @@ using TypePtr = std::shared_ptr<Type>;
 TypePtr type_unknown();
 TypePtr type_void();
 TypePtr type_bool();
+TypePtr type_char();
 TypePtr type_string();
-TypePtr type_int(int bits, const std::string& name);
+TypePtr type_int(int bits, const std::string& name, bool is_signed = false);
 TypePtr type_cell(const std::string& mod);
 TypePtr type_list(TypePtr elem);
 TypePtr type_map(TypePtr key, TypePtr val);

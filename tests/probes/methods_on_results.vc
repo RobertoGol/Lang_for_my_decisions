@@ -1,0 +1,8 @@
+struct P { x: u32; }
+
+fn mk() -> P { return P{x: 9}; }
+
+app_entry {
+    print(mk().x);
+    print("abc".len());
+}

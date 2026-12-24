@@ -95,6 +95,9 @@ diag_expect broken_phantom K1017 1
 diag_expect broken_bin_digit K0003 1
 diag_expect broken_unclosed K1008 1
 diag_expect broken_nested_fn K2024 1
+diag_expect broken_signed_overflow K2005 1
+diag_expect broken_char_literal K0012 1
+diag_expect broken_async K1018 1
 
 # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
 build_expect() { # файл код
@@ -110,7 +113,7 @@ build_expect() { # файл код
 }
 build_expect two_entries K3002
 build_expect no_entry K4005
-build_expect dead_forbidden K3004
+build_expect dead_forbidden K3001
 
 # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
 opt_out="$("$KINIC" opt tests/probes/opt_dead_scope.vc 2>&1)" || true

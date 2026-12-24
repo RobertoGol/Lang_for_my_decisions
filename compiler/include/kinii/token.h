@@ -8,7 +8,7 @@ namespace kinii {
 
 enum class Tok : uint8_t {
     // базовые
-    Ident, Number, String, SqlTag, Directive, Bridge, At, Comment,
+    Ident, Number, String, CharLit, SqlTag, Directive, Bridge, At, Comment,
     // ключевые слова
     KwLet, KwConst, KwFn, KwStruct, KwEnum,
     KwNode, KwIsolate, KwInterface, KwPage, KwAppEntry, KwSpawn,
@@ -18,12 +18,12 @@ enum class Tok : uint8_t {
     KwMove, KwDecide, KwWeight, KwBreak, KwContinue,
     KwTrue, KwFalse, KwCell, KwType, KwOperator, KwDefine, KwTag, KwAsm,
     // типы
-    TyU8, TyU16, TyU32, TyU64, TyString, TyBool, TyPtr, TyVWord, TyVAddr, TyList, TyMap,
+    TyU8, TyU16, TyU32, TyU64, TyI8, TyI16, TyI32, TyI64, TyString, TyBool, TyChar, TyPtr, TyVWord, TyVAddr, TyList, TyMap,
     // пунктуация и операторы
-    Plus, Minus, Star, Slash, Percent,
+    Plus, Minus, Star, Slash, Percent, PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
     Amp, Pipe, Pipeline, Caret, Tilde, Bang,
     Assign, Eq, NotEq, Lt, Gt, Le, Ge, And, Or, Shl, Shr,
-    Arrow, FatArrow, Dot, Comma, Semi, Colon, Question,
+    Arrow, FatArrow, Dot, DotDot, DotDotEq, Comma, Semi, Colon, Question,
     LParen, RParen, LBracket, RBracket, LBrace, RBrace,
     Eof, Unknown
 };

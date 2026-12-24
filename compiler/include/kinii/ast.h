@@ -35,7 +35,7 @@ using TypeP = std::unique_ptr<TypeExpr>;
 //   Comprehension: [элемент, источник, условие?], переменная в text
 struct Expr {
     enum Kind {
-        Num, Str, Bool, Ident,
+        Num, Str, Bool, Ident, Char,
         Binary, Unary, Ternary, Assign,
         Call, Member, Index,
         ListLit, MapLit, StructLit, Comprehension,
@@ -86,6 +86,8 @@ struct Stmt {
     std::vector<Param> params;     // FnDecl
     TypeP ret;                     // FnDecl
     bool is_pub = false, is_priv = false, is_async = false, is_entry = false, is_handler = false;
+    bool is_range = false; // L-6: ForIn вида `for i in lo..hi` (kids = [lo, hi])
+    bool range_incl = false; // L-6.1: `lo..=hi` — верхняя граница включается
 
     std::vector<ExprP> kids;       // If: [cond]; While: [cond]; ForIn: [источник];
                                    // Return: [значение?]; ExprStmt: [выражение]

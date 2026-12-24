@@ -1,0 +1,6 @@
+async fn poll() {
+}
+
+app_entry {
+    print(1);
+}

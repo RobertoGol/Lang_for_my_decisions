@@ -504,6 +504,7 @@ private:
         switch (e->kind) {
             case Expr::Num: return type_int(32, "u32");
             case Expr::Str: return type_string();
+            case Expr::Char: return type_char();
             case Expr::Bool: return type_bool();
             case Expr::Ident: {
                 const Symbol* s = cur()->find(e->text);
@@ -519,6 +520,9 @@ private:
                 TypePtr rt = e->kids.size() > 1 ? expr_type_of(e->kids[1].get()) : type_unknown();
                 if (op == "+" && (lt->kind == Type::String || rt->kind == Type::String))
                     return type_string();
+                // L-2: арифметика над char — знаковое целое (код символа).
+                if (lt->kind == Type::Char || rt->kind == Type::Char)
+                    return type_int(32, "i32", true);
                 if (lt->kind == Type::Int) return lt;
                 if (rt->kind == Type::Int) return rt;
                 return type_int(32, "u32");
@@ -549,6 +553,7 @@ private:
             case Expr::Index: {
                 if (e->kids.empty()) return type_unknown();
                 TypePtr bt = expr_type_of(e->kids[0].get());
+                if (bt->kind == Type::String) return type_char(); // L-2: s[i] — символ
                 if ((bt->kind == Type::List || bt->kind == Type::Array) && bt->elem)
                     return bt->elem;
                 if (bt->kind == Type::Map && bt->val) return bt->val;
@@ -664,10 +669,15 @@ private:
                         // помещаться в объявленный целочисленный тип.
                         if (declared->kind == Type::Int &&
                             st->init->kind == Expr::Num) {
+                            // L-1: у знакового типа потолок 2^(bits-1)-1.
                             const unsigned long long mx =
-                                declared->int_bits >= 64
-                                    ? ~0ULL
-                                    : ((1ULL << declared->int_bits) - 1ULL);
+                                declared->is_signed
+                                    ? (declared->int_bits >= 64
+                                           ? 9223372036854775807ULL
+                                           : ((1ULL << (declared->int_bits - 1)) - 1ULL))
+                                    : (declared->int_bits >= 64
+                                           ? ~0ULL
+                                           : ((1ULL << declared->int_bits) - 1ULL));
                             unsigned long long v = 0;
                             if (!lit_value(st->init->text, v) || v > mx) {
                                 dg_.error("K2005",
@@ -681,23 +691,41 @@ private:
                                     .emit();
                             }
                         }
-                        // T-8.2: отрицательный литерал в unsigned запрещён
-                        // (все целые типы KINII беззнаковые; -5 иначе молча
-                        // превращалось в 4294967291).
+                        // T-8.2/L-1: отрицательный литерал в unsigned запрещён;
+                        // в знаковый — только в честном пределе -(2^(bits-1)).
                         if (declared->kind == Type::Int &&
                             st->init->kind == Expr::Unary &&
                             st->init->text == "-" && !st->init->kids.empty() &&
                             st->init->kids[0]->kind == Expr::Num) {
                             unsigned long long v = 0;
                             if (lit_value(st->init->kids[0]->text, v) && v != 0) {
-                                dg_.error("K2005",
-                                          "отрицательный литерал -" +
-                                              st->init->kids[0]->text +
-                                              " нельзя записать в unsigned " +
-                                              type_to_text(declared.get()),
-                                          st->init->span)
-                                    .hint("все целые типы KINII беззнаковые: вычитание из нуля не определено")
-                                    .emit();
+                                if (!declared->is_signed) {
+                                    dg_.error("K2005",
+                                              "отрицательный литерал -" +
+                                                  st->init->kids[0]->text +
+                                                  " нельзя записать в unsigned " +
+                                                  type_to_text(declared.get()),
+                                              st->init->span)
+                                        .hint("отрицательное значение не помещается в беззнаковый тип")
+                                        .emit();
+                                } else {
+                                    const unsigned long long lim =
+                                        declared->int_bits >= 64
+                                            ? (1ULL << 63)
+                                            : (1ULL << (declared->int_bits - 1));
+                                    if (v > lim) {
+                                        dg_.error("K2005",
+                                                  "литерал -" +
+                                                      st->init->kids[0]->text +
+                                                      " не помещается в " +
+                                                      type_to_text(declared.get()) +
+                                                      " (честный минимум -" +
+                                                      std::to_string(lim) + ")",
+                                                  st->init->span)
+                                            .hint("возьмите более широкий знаковый тип")
+                                            .emit();
+                                    }
+                                }
                             }
                         }
                         if (declared->kind == Type::Map &&
@@ -869,14 +897,29 @@ private:
             }
 
             case Stmt::ForIn: {
-                if (!st->kids.empty()) walk_expr(st->kids[0].get());
+                for (const auto& k : st->kids) walk_expr(k.get());
+                if (st->is_range) {
+                    // L-6: обе границы — целые; переменная цикла — i64.
+                    for (const auto& k : st->kids) {
+                        TypePtr bt = expr_type_of(k.get());
+                        if (bt->kind != Type::Unknown && bt->kind != Type::Int) {
+                            dg_.error("K2003",
+                                      "границы диапазона должны быть целыми числами",
+                                      k->span)
+                                .hint("for i in 0..10 — границы вида lo..hi")
+                                .emit();
+                        }
+                    }
+                }
                 push_scope();
                 // Тип переменной перебора — из типа источника (T-1):
                 // список/массив -> элемент; словарь -> запись (.key/.value);
                 // строка -> string. Раньше стояли псевдостроки
                 // «<элемент списка>», ломавшие проверки типов внутри цикла.
                 TypePtr elem_t = type_unknown();
-                if (!st->kids.empty()) {
+                if (st->is_range) {
+                    elem_t = type_int(64, "i64", true);
+                } else if (!st->kids.empty()) {
                     TypePtr src_t = expr_type_of(st->kids[0].get());
                     if ((src_t->kind == Type::List || src_t->kind == Type::Array) &&
                         src_t->elem)
@@ -995,6 +1038,22 @@ private:
                 break;
 
             case Expr::Assign: {
+                // L-4: /= и %= на литеральный ноль — та же K2021, что у бинарных.
+                if ((e->text == "/=" || e->text == "%=") && e->kids.size() > 1) {
+                    const Expr* r0 = e->kids[1].get();
+                    if (r0->kind == Expr::Unary && r0->text == "-" && !r0->kids.empty())
+                        r0 = r0->kids[0].get();
+                    if (r0->kind == Expr::Num) {
+                        try {
+                            if (std::stoull(r0->text, nullptr, 0) == 0)
+                                dg_.error("K2021",
+                                          "деление на ноль литерала: так нельзя ещё до запуска",
+                                          e->kids[1]->span)
+                                    .hint("знаменатель обязан быть ненулевым в рантайме")
+                                    .emit();
+                        } catch (const std::exception&) {}
+                    }
+                }
                 // Цель присваивания: переменная — имя; поле/элемент — обычный проход,
                 // который проверит существование поля.
                 const Expr* dst = e->kids[0].get();
@@ -1170,20 +1229,35 @@ private:
             }
             case Expr::Member: {
                 const Expr* obj = e->kids[0].get();
-                // Честная проверка B-07: поле/метод на результате вызова или
-                // индексного выражения бэкенд честно не поддерживает — раньше
-                // это молча давало 0 (тишина запрещена). Честная K3004.
+                // L-7 (бывшая B-07/K3004): поле на результате вызова/индекса
+                // поддержано, если результат — структура с таким полем;
+                // иначе та же честная K3004 (молчаливого 0 не бывает).
                 if (obj && (obj->kind == Expr::Call || obj->kind == Expr::Index)) {
-                    dg_.error(
-                            "K3004",
-                            "поле/метод на результате вызова или индекса "
-                            "не поддержаны бэкендом",
-                            e->span)
-                        .hint("сначала сохраните значение в переменную: "
-                              "let сохранённое = нужный_вызов();")
-                        .hint("затем обращайтесь к полю переменной: "
-                              "сохранённое." + e->field)
-                        .emit();
+                    TypePtr ot2 = expr_type_of(obj);
+                    bool struct_has_field = false;
+                    if (ot2->kind == Type::Struct) {
+                        const Type* wish = ot2.get();
+                        TypePtr full = find_struct_type(ot2->name);
+                        if (full) wish = full.get();
+                        for (const auto& f : wish->fields)
+                            if (f.first == e->field) struct_has_field = true;
+                        if (!struct_has_field) {
+                            dg_.error("K2007",
+                                      "у структуры '" + ot2->name + "' нет поля '" +
+                                          e->field + "'",
+                                      e->span)
+                                .emit();
+                        }
+                    } else if (ot2->kind != Type::Unknown) {
+                        dg_.error(
+                                "K3004",
+                                "поле/метод на результате вызова или индекса "
+                                "поддержаны только для структур и len()",
+                                e->span)
+                            .hint("сначала сохраните значение в переменную: "
+                                  "let сохранённое = нужный_вызов();")
+                            .emit();
+                    }
                 }
                 if (obj->kind == Expr::Ident) {
                     const Symbol* tsym = cur()->find(obj->text);

@@ -7,6 +7,7 @@
 #include "kinii/ast.h"
 #include "kinii/diagnostic.h"
 
+#include <cstdio>
 #include <functional>
 #include <iostream>
 #include <sstream>
@@ -40,12 +41,17 @@ std::string builtin_type(const std::string& n) {
     if (n == "u16") return "uint16_t";
     if (n == "u32") return "uint32_t";
     if (n == "u64") return "uint64_t";
+    if (n == "i8") return "int8_t";
+    if (n == "i16") return "int16_t";
+    if (n == "i32") return "int32_t";
+    if (n == "i64") return "int64_t";
     if (n == "bool") return "bool";
+    if (n == "char") return "char"; // L-2 (builtin_type ниже отличает от имён структур)
     if (n == "string") return "std::string";
     if (n == "ptr") return "void*";
     if (n == "v_word") return "uint64_t";
     if (n == "v_addr") return "void*";
-    return n; // имена структур проходят как есть
+    return ""; // пусто = не встроенный тип (имя структуры)
 }
 
 std::string join_comma(const std::vector<std::string>& v) {
@@ -231,6 +237,9 @@ void CodeGen::scan_features(const Stmt* root) {
             }
             else if (callee_path == "len")
                 need_len_ = true;
+            else if (e->kids[0]->kind == Expr::Member &&
+                     e->kids[0]->field == "len")
+                need_len_ = true; // L-7: "abc".len(), mk().len() и т.п.
             else if (callee_path == "console.read_input" ||
                      callee_path == "console.read_line") {
                 need_read_ = true;
@@ -404,6 +413,8 @@ std::string text_of(const T& v) {
         return std::string(v);
     else if constexpr (std::is_same_v<std::decay_t<T>, bool>)
         return v ? "1" : "0";
+    else if constexpr (std::is_same_v<std::decay_t<T>, char>)
+        return std::string(1, v); // L-2: char печатается символом, не кодом
     else if constexpr (std::is_integral_v<T> && sizeof(T) == 1)
         return std::to_string((int)v);
     else if constexpr (std::is_integral_v<T>)
@@ -532,8 +543,8 @@ std::string CodeGen::type_str(const TypeExpr* t) {
                     .emit();
                 return "void";
             }
-            return builtin_type(t->name) == t->name ? cpp_name(t->name)
-                                                    : builtin_type(t->name);
+            return builtin_type(t->name).empty() ? cpp_name(t->name)
+                                                   : builtin_type(t->name);
         case TypeExpr::Cell:
             return type_str(t->elem.get()); // модификатор cell на выход не влияет
         case TypeExpr::List:
@@ -560,6 +571,20 @@ std::string CodeGen::gen_expr(const Expr* e) {
             return cpp_name(e->text);
         case Expr::Str:
             return "std::string(\"" + cxx_escape(e->text) + "\")";
+        case Expr::Char: {
+            // L-2: один байт-символ в C++-литерале.
+            unsigned char c = e->text.empty() ? (unsigned char)'?' : (unsigned char)e->text[0];
+            if (c == '\'') return "'\\''";
+            if (c == '\\') return "'\\\\'";
+            if (c == '\n') return "'\\n'";
+            if (c == '\t') return "'\\t'";
+            if (c == '\r') return "'\\r'";
+            if (c == 0) return "'\\0'";
+            if (c >= 32 && c < 127) return std::string("'") + (char)c + "'";
+            char buf[8];
+            std::snprintf(buf, sizeof buf, "'\\x%02x'", c);
+            return buf;
+        }
         case Expr::Binary: {
             const Expr* l = e->kids[0].get();
             const Expr* r = e->kids[1].get();
@@ -579,7 +604,10 @@ std::string CodeGen::gen_expr(const Expr* e) {
         }
         case Expr::Assign: {
             if (e->kids.size() < 2) return "";
-            return "(" + gen_expr(e->kids[0].get()) + " = " +
+            // L-4: e->text — оператор ("=" или "+=" и т.п.); C++ составное
+            // присваивание вычисляет цель ровно один раз.
+            const std::string op = e->text.empty() ? std::string("=") : e->text;
+            return "(" + gen_expr(e->kids[0].get()) + " " + op + " " +
                    gen_expr(e->kids[1].get()) + ")";
         }
         case Expr::Call: {
@@ -681,6 +709,10 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     }
                 }
 
+                // L-7: len() на любом выражении (строка-вызов, индекс, литерал).
+                if (callee->field == "len" && e->kids.size() == 1) {
+                    return "kn::len(" + gen_expr(callee->kids[0].get()) + ")";
+                }
                 // Системные вызовы с точкой: console.print(...), sys.exit(...) и т.п.
                 std::string path = dotted_path(callee);
                 std::vector<std::string> args;
@@ -906,6 +938,22 @@ void CodeGen::gen_stmt(Stmt* s) {
         }
 
         case Stmt::ForIn: {
+            if (s->is_range) {
+                // L-6: классический цикл по i64, верхняя граница не включается.
+                std::string lo = s->kids.size() > 0 ? gen_expr(s->kids[0].get()) : "0";
+                std::string hi = s->kids.size() > 1 ? gen_expr(s->kids[1].get()) : "0";
+                const std::string var = cpp_name(s->name);
+                line("for (int64_t " + var + " = " + lo + "; " + var +
+                     (s->range_incl ? " <= " : " < ") + hi + "; ++" + var + ") {");
+                ind_++;
+                if (!s->body.empty() && s->body[0] && s->body[0]->kind == Stmt::Block)
+                    gen_body(s->body[0]->body);
+                else
+                    gen_body(s->body);
+                ind_--;
+                line("}");
+                break;
+            }
             std::string src = s->kids.size() ? gen_expr(s->kids[0].get()) : "";
             // Перебор словаря: элементы — пары, читаемые как .key / .value
             const bool over_map = !s->kids.empty() &&

@@ -48,7 +48,9 @@ const std::unordered_map<std::string, Tok> kKeywords = {
     {"operator", Tok::KwOperator}, {"define", Tok::KwDefine},
     {"tag", Tok::KwTag},         {"asm", Tok::KwAsm},
     // типы
+    {"char", Tok::TyChar},
     {"u8", Tok::TyU8},   {"u16", Tok::TyU16}, {"u32", Tok::TyU32},
+    {"i8", Tok::TyI8},   {"i16", Tok::TyI16}, {"i32", Tok::TyI32}, {"i64", Tok::TyI64},
     {"u64", Tok::TyU64}, {"string", Tok::TyString}, {"bool", Tok::TyBool},
     {"ptr", Tok::TyPtr}, {"v_word", Tok::TyVWord}, {"v_addr", Tok::TyVAddr},
     {"list", Tok::TyList}, {"map", Tok::TyMap},
@@ -252,6 +254,67 @@ Token lex_number(Lexer& L, DiagnosticEngine& dg) {
     return L.make(Tok::Number, b, std::move(digits));
 }
 
+
+// L-2: char-литерал 'a' — ровно один ASCII-символ или escape (\n \\ \' \uXXXX до 127).
+Token lex_char(Lexer& L, DiagnosticEngine& dg) {
+    SourceLocation b = L.here();
+    L.bump(); // открывающая кавычка
+    std::string inner;
+    bool closed = false;
+    while (!L.at_end() && L.cur() != '\n') {
+        if (L.cur() == '\'') { L.bump(); closed = true; break; }
+        if (L.cur() == '\\') { inner.push_back('\\'); L.bump(); }
+        inner.push_back(L.cur());
+        L.bump();
+    }
+    auto fail = [&](const std::string& msg) {
+        Span sp = L.span_of(b);
+        dg.error("K0012", msg, sp)
+            .hint("char-литерал — один символ в одинарных кавычках: 'a', '\\n'")
+            .emit();
+    };
+    std::string value;
+    if (!closed) {
+        fail("char-литерал не закрыт — не хватает кавычки '");
+        value = "?";
+    } else if (inner.empty()) {
+        fail("пустой char-литерал '' — нужен ровно один символ");
+        value = "?";
+    } else if (inner[0] == '\\') {
+        if (inner.size() == 2) {
+            switch (inner[1]) {
+                case 'n': value = "\n"; break;
+                case 't': value = "\t"; break;
+                case 'r': value = "\r"; break;
+                case '0': value = std::string(1, '\0'); break;
+                case '\\': value = "\\"; break;
+                case '\'': value = "'"; break;
+                default: fail(std::string("неизвестный escape в char: '\\") + inner[1] + "'"); value = "?"; break;
+            }
+        } else if (inner.size() == 6 && inner[1] == 'u') {
+            int cp = 0; bool okh = true;
+            for (size_t i = 2; i < 6; i++) {
+                char h = inner[i];
+                if (!is_hex(h)) { okh = false; break; }
+                cp = cp * 16 + (is_digit(h) ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10 : h - 'A' + 10);
+            }
+            if (!okh) { fail("неверный \\uXXXX в char-литерале"); value = "?"; }
+            else if (cp > 127) { fail("char — один байт (ASCII); для символа вне ASCII используйте строку"); value = "?"; }
+            else value = std::string(1, (char)cp);
+        } else {
+            fail("char-escape должен быть один: '\\n', '\\\\', '\\'' или '\\uXXXX'");
+            value = "?";
+        }
+    } else if (inner.size() == 1 && (unsigned char)inner[0] < 0x80) {
+        value = inner;
+    } else {
+        fail("в char-литерале должен быть ровно один символ (сейчас: " +
+             std::to_string(inner.size()) + " байт)");
+        value = inner.substr(0, 1);
+    }
+    std::string text = L.src.substr(b.offset, L.pos - b.offset);
+    return L.make(Tok::CharLit, b, std::move(text), std::move(value));
+}
 
 Token lex_string(Lexer& L, DiagnosticEngine& dg) {
     SourceLocation b = L.here();
@@ -505,6 +568,10 @@ std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine
             out.push_back(lex_string(L, diags));
             continue;
         }
+        if (c == '\'') {
+            out.push_back(lex_char(L, diags));
+            continue;
+        }
 
         // --- SQL-тег <?sql ... ?> ---
         if (c == '<' && L.cur(1) == '?') {
@@ -541,14 +608,27 @@ std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine
         L.bump();
         char n = L.cur();
         switch (c) {
-            case '+': out.push_back(L.make(Tok::Plus, b, "+")); continue;
+            case '+':
+                if (n == '=') { L.bump(); out.push_back(L.make(Tok::PlusEq, b, "+=")); }
+                else out.push_back(L.make(Tok::Plus, b, "+"));
+                continue;
             case '-':
                 if (n == '>') { L.bump(); out.push_back(L.make(Tok::Arrow, b, "->")); }
+                else if (n == '=') { L.bump(); out.push_back(L.make(Tok::MinusEq, b, "-=")); }
                 else out.push_back(L.make(Tok::Minus, b, "-"));
                 continue;
-            case '*': out.push_back(L.make(Tok::Star, b, "*")); continue;
-            case '/': out.push_back(L.make(Tok::Slash, b, "/")); continue;
-            case '%': out.push_back(L.make(Tok::Percent, b, "%")); continue;
+            case '*':
+                if (n == '=') { L.bump(); out.push_back(L.make(Tok::StarEq, b, "*=")); }
+                else out.push_back(L.make(Tok::Star, b, "*"));
+                continue;
+            case '/':
+                if (n == '=') { L.bump(); out.push_back(L.make(Tok::SlashEq, b, "/=")); }
+                else out.push_back(L.make(Tok::Slash, b, "/"));
+                continue;
+            case '%':
+                if (n == '=') { L.bump(); out.push_back(L.make(Tok::PercentEq, b, "%=")); }
+                else out.push_back(L.make(Tok::Percent, b, "%"));
+                continue;
             case '&':
                 if (n == '&') { L.bump(); out.push_back(L.make(Tok::And, b, "&&")); }
                 else out.push_back(L.make(Tok::Amp, b, "&"));
@@ -579,7 +659,14 @@ std::vector<Token> lex_file(FileId fid, const std::string& src, DiagnosticEngine
                 else if (n == '>') { L.bump(); out.push_back(L.make(Tok::Shr, b, ">>")); }
                 else out.push_back(L.make(Tok::Gt, b, ">"));
                 continue;
-            case '.': out.push_back(L.make(Tok::Dot, b, ".")); continue;
+            case '.':
+                if (n == '.') {
+                    L.bump();
+                    if (L.cur() == '=') { L.bump(); out.push_back(L.make(Tok::DotDotEq, b, "..=")); }
+                    else out.push_back(L.make(Tok::DotDot, b, ".."));
+                }
+                else out.push_back(L.make(Tok::Dot, b, "."));
+                continue;
             case ',': out.push_back(L.make(Tok::Comma, b, ",")); continue;
             case ';': out.push_back(L.make(Tok::Semi, b, ";")); continue;
             case ':': out.push_back(L.make(Tok::Colon, b, ":")); continue;
@@ -627,6 +714,7 @@ const char* tok_name(Tok t) {
         case Tok::Comment: return "Comment";
         case Tok::Number: return "Number";
         case Tok::String: return "String";
+        case Tok::CharLit: return "CharLit";
         case Tok::SqlTag: return "SqlTag";
         case Tok::Directive: return "Directive";
         case Tok::Bridge: return "Bridge";
@@ -675,14 +763,24 @@ const char* tok_name(Tok t) {
         case Tok::TyU16: return "u16";
         case Tok::TyU32: return "u32";
         case Tok::TyU64: return "u64";
+        case Tok::TyI8: return "i8";
+        case Tok::TyI16: return "i16";
+        case Tok::TyI32: return "i32";
+        case Tok::TyI64: return "i64";
         case Tok::TyString: return "string";
         case Tok::TyBool: return "bool";
+        case Tok::TyChar: return "char";
         case Tok::TyPtr: return "ptr";
         case Tok::TyVWord: return "v_word";
         case Tok::TyVAddr: return "v_addr";
         case Tok::TyList: return "list";
         case Tok::TyMap: return "map";
         case Tok::Plus: return "+";
+        case Tok::PlusEq: return "+=";
+        case Tok::MinusEq: return "-=";
+        case Tok::StarEq: return "*=";
+        case Tok::SlashEq: return "/=";
+        case Tok::PercentEq: return "%=";
         case Tok::Minus: return "-";
         case Tok::Star: return "*";
         case Tok::Slash: return "/";
@@ -707,6 +805,8 @@ const char* tok_name(Tok t) {
         case Tok::Arrow: return "->";
         case Tok::FatArrow: return "=>";
         case Tok::Dot: return ".";
+        case Tok::DotDot: return "..";
+        case Tok::DotDotEq: return "..=";
         case Tok::Comma: return ",";
         case Tok::Semi: return ";";
         case Tok::Colon: return ":";

@@ -43,6 +43,7 @@ std::string show(const Expr* e) {
     switch (e->kind) {
         case Expr::Num:
         case Expr::Bool:
+        case Expr::Char:
         case Expr::Ident:
             return e->text;
         case Expr::Str:
@@ -94,6 +95,7 @@ bool is_pure(const Expr* e) {
         case Expr::Num:
         case Expr::Str:
         case Expr::Bool:
+        case Expr::Char:
         case Expr::Ident:
             return true;
         case Expr::Member:
@@ -121,6 +123,10 @@ void collect_expr_reads(Expr* e, std::set<std::string>& out) {
     }
     if (e->kind == Expr::StructLit) out.insert(e->field); // Point { ... } — читается тип
     if (e->kind == Expr::Assign) {
+        // L-4: составное присваивание цель и читает, и пишет.
+        if (e->text != "=" && !e->text.empty() && !e->kids.empty() &&
+            e->kids[0] && e->kids[0]->kind == Expr::Ident)
+            out.insert(e->kids[0]->text);
         if (e->kids.size() > 1) collect_expr_reads(e->kids[1].get(), out);
         // цель записи сама по себе не чтение, но base у p.x/map[i] — чтение
         if (!e->kids.empty() && e->kids[0] && e->kids[0]->kind != Expr::Ident)
@@ -344,7 +350,7 @@ private:
                 break;
 
             case Stmt::ForIn: {
-                if (s->kids.size()) changed |= fold(s->kids[0]);
+                for (auto& k : s->kids) changed |= fold(k); // L-6: обе границы
                 for (auto& b : s->body) changed |= walk_stmt(b, true);
                 break;
             }

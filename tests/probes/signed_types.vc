@@ -1,0 +1,10 @@
+app_entry {
+    let a: i32 = -5;
+    let b: i8 = -128;
+    let c: i64 = 5000000000;
+    print(a);
+    print(b);
+    print(c);
+    print(a - 10);
+    print(-5);
+}
