@@ -14,7 +14,7 @@ $KINIC = Join-Path $WORK 'kinic.exe'
 $script:PASS = 0; $script:FAIL = 0
 
 function Ok  ($n) { $script:PASS++; Write-Host "ok   $n" }
-function Bad ($n) { $script:FAIL++; Write-Host "FAIL $n" }
+function Bad ($n) { $script:FAIL++; Write-Host "FAIL $n"; Write-Host "::error title=harness-fail::$n" }
 function Norm($s) {
     if ($null -eq $s) { return '' }
     return (($s -replace "`r`n", "`n").TrimEnd("`n"))
