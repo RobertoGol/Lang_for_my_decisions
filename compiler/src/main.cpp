@@ -20,11 +20,13 @@
 #include "kinii/parser.h"
 #include "kinii/sema.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -44,6 +46,34 @@
 #define KINIC_ISATTY isatty
 #define KINIC_FILENO fileno
 #endif
+
+// ---- таргет сборки (B-2.2): заготовка кросс-сборки ----
+// Пока таргет влияет только на суффикс артефакта (.exe у win); настоящий
+// кросс-тулчейн задаётся --cxx. Неизвестный таргет — usage-ошибка (код 2).
+enum class Target { Host, Win, Linux };
+
+bool parse_target(const std::string& s, Target& t) {
+    if (s == "host") { t = Target::Host; return true; }
+    if (s == "win") { t = Target::Win; return true; }
+    if (s == "linux") { t = Target::Linux; return true; }
+    return false;
+}
+
+bool target_wants_exe(Target t) {
+#ifdef _WIN32
+    return t != Target::Linux;
+#else
+    return t == Target::Win;
+#endif
+}
+
+// Абсолютный путь (POSIX /, Windows \ или диск C:\ / C:/) — такие в
+// project.kinii не префиксуются папкой проекта (B-3.1).
+bool is_absolute_path(const std::string& s) {
+    if (!s.empty() && (s[0] == '/' || s[0] == '\\')) return true;
+    return s.size() >= 2 && s[1] == ':' &&
+           ((s[0] >= 'A' && s[0] <= 'Z') || (s[0] >= 'a' && s[0] <= 'z'));
+}
 
 // ---- project.kinii: аналог csproj ----
 // Файл в папке проекта:
@@ -79,9 +109,134 @@ std::vector<std::string> prefixed(const std::string& dir,
                                   const std::vector<std::string>& v) {
     if (dir.empty() || dir == "." || dir == "./") return v;
     std::vector<std::string> out;
-    for (const auto& s : v)
+    for (const auto& s : v) {
+        if (is_absolute_path(s)) { out.push_back(s); continue; }
         out.push_back(dir + (dir.back() == '/' ? s : "/" + s));
+    }
     return out;
+}
+
+
+// ---- глобы project.kinii (B-3.2): ** — сегменты, * — внутри сегмента, ? — символ ----
+std::vector<std::string> split_slash(const std::string& s) {
+    std::vector<std::string> out;
+    size_t a = 0;
+    while (a <= s.size()) {
+        size_t b = s.find('/', a);
+        std::string one = s.substr(a, b == std::string::npos ? std::string::npos : b - a);
+        if (!one.empty()) out.push_back(one);
+        if (b == std::string::npos) break;
+        a = b + 1;
+    }
+    return out;
+}
+
+bool seg_match(const std::string& pat, const std::string& s) {
+    size_t p = 0, i = 0, sp = std::string::npos, si = 0;
+    while (i < s.size()) {
+        if (p < pat.size() && (pat[p] == '?' || pat[p] == s[i])) { ++p; ++i; }
+        else if (p < pat.size() && pat[p] == '*') { sp = p++; si = i; }
+        else if (sp != std::string::npos) { p = sp + 1; i = ++si; }
+        else return false;
+    }
+    while (p < pat.size() && pat[p] == '*') ++p;
+    return p == pat.size();
+}
+
+bool glob_match(const std::string& pat, const std::string& path) {
+    std::vector<std::string> pp = split_slash(pat), sp = split_slash(path);
+    std::function<bool(size_t, size_t)> rec = [&](size_t pi, size_t si) -> bool {
+        if (pi == pp.size()) return si == sp.size();
+        if (pp[pi] == "**") {
+            for (size_t k = si; k <= sp.size(); ++k)
+                if (rec(pi + 1, k)) return true;
+            return false;
+        }
+        if (si >= sp.size()) return false;
+        return seg_match(pp[pi], sp[si]) && rec(pi + 1, si + 1);
+    };
+    return rec(0, 0);
+}
+
+std::string to_slashes(std::string s) {
+    for (char& c : s) if (c == '\\') c = '/';
+    return s;
+}
+
+// Отрезать префикс папки от пути (префикс может кончаться слэшем, а может нет).
+std::string strip_prefix_path(const std::string& p, std::string prefix) {
+    while (prefix.size() > 1 && prefix.back() == '/') prefix.pop_back();
+    if (p.rfind(prefix, 0) != 0) return p;
+    size_t at = prefix.size();
+    if (at < p.size() && p[at] == '/') ++at;
+    return p.substr(at);
+}
+
+// Разворот одного пункта files:/entry: папка → все .vc/.ctos рекурсивно,
+// глоб → по маске; обычный файл — как есть. Пути результата — относительно
+// папки проекта (абсолютные паттерны остаются абсолютными), отсортированы.
+std::vector<std::string> expand_project_item(const std::string& dir,
+                                             const std::string& item) {
+    namespace fs = std::filesystem;
+    std::string base = (dir.empty() || dir == "." || dir == "./") ? "." : dir;
+    auto join = [&](const std::string& a, const std::string& b) {
+        if (b.empty()) return a;
+        if (is_absolute_path(b)) return b;
+        return a + (a.back() == '/' ? b : "/" + b);
+    };
+    auto has_glob = item.find_first_of("*?") != std::string::npos;
+    std::error_code ec;
+    std::string full = join(base, item);
+    if (!has_glob && fs::is_directory(full, ec)) {
+        // результат — относительно папки проекта (prefixed() добавит dir сам)
+        std::string full_sl = to_slashes(full);
+        std::vector<std::string> out;
+        for (auto& e : fs::recursive_directory_iterator(full, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            std::string p = to_slashes(e.path().string());
+            if (!(p.ends_with(".vc") || p.ends_with(".ctos"))) continue;
+            std::string sub = strip_prefix_path(p, full_sl);
+            out.push_back(join(item, sub));
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    if (has_glob) {
+        std::string pat = to_slashes(item);
+        // корень обхода — статическая часть паттерна до первого wildcard
+        std::string head = pat.substr(0, pat.find_first_of("*?"));
+        size_t ls = head.find_last_of('/');
+        std::string root_rel = (ls == std::string::npos) ? "" : head.substr(0, ls);
+        std::string root = join(base, root_rel);
+        if (root_rel.empty() && is_absolute_path(pat)) root = "";
+        // для абсолютных паттернов матчим от корня ФС по полному пути
+        std::vector<std::string> out;
+        for (auto& e : fs::recursive_directory_iterator(root.empty() ? "." : root, ec)) {
+            if (!e.is_regular_file(ec)) continue;
+            std::string p = to_slashes(e.path().string());
+            std::string rel;
+            if (is_absolute_path(pat)) rel = p;
+            else if (base == ".") rel = strip_prefix_path(p, "./");
+            else rel = strip_prefix_path(p, to_slashes(base));
+            if (glob_match(pat, rel)) out.push_back(rel);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }
+    return {item};
+}
+
+// Комментарий после значения: '//' в начале или после пробела режет хвост (B-3.3).
+std::string strip_inline_comment(std::string s) {
+    for (size_t i = 0; i + 1 < s.size(); ++i) {
+        if (s[i] == '/' && s[i + 1] == '/' &&
+            (i == 0 || s[i - 1] == ' ' || s[i - 1] == '\t')) {
+            s.resize(i);
+            rtrim(s);
+            return s;
+        }
+    }
+    return s;
 }
 
 KiniiProject load_project_file(const std::string& dir) {
@@ -99,12 +254,24 @@ KiniiProject load_project_file(const std::string& dir) {
         std::string t = ltrim_str(line);
         if (t.empty()) continue;
         if (t.rfind("//", 0) == 0 || t[0] == '#') continue;
-        size_t colon = t.find(':');
-        if (colon == std::string::npos) continue;
-        std::string key = t.substr(0, colon);
-        std::string rest = t.substr(colon + 1);
-        rtrim(key);
-        key = ltrim_str(key);
+        // B-3.1: разделитель — ':' после известного ключа; путь с диском
+        // (C:\proj\main.vc) не путается с разделителем.
+        std::string key, rest;
+        bool known = false;
+        for (const char* kn : {"entry", "files"}) {
+            std::string name = kn;
+            if (t.rfind(name, 0) != 0) continue;
+            size_t k = name.size();
+            while (k < t.size() && (t[k] == ' ' || t[k] == '\t')) ++k;
+            if (k < t.size() && t[k] == ':') {
+                key = name;
+                rest = t.substr(k + 1);
+                known = true;
+                break;
+            }
+        }
+        if (!known) continue;
+        rest = strip_inline_comment(rest);
         rtrim(rest);
         if (key == "entry") {
             std::string v = ltrim_str(rest);
@@ -123,6 +290,14 @@ KiniiProject load_project_file(const std::string& dir) {
             }
         }
     }
+    // B-3.2: папки и глобы разворачиваем сразу (пути — относительно dir).
+    std::vector<std::string> lib2, ent2;
+    for (const auto& it : p.lib)
+        for (const auto& x : expand_project_item(dir, it)) lib2.push_back(x);
+    for (const auto& it : p.entries)
+        for (const auto& x : expand_project_item(dir, it)) ent2.push_back(x);
+    p.lib = lib2;
+    p.entries = ent2;
     return p;
 }
 
@@ -460,7 +635,8 @@ int run_cxx(const std::vector<std::string>& argv, const std::string& log_path,
 //   вход — наша _start.
 int cmd_build(const std::vector<std::string>& files, const std::string& out,
               bool color, bool tiny, bool freestanding = false, bool optimize = true,
-              const std::string& cxx = "") {
+              const std::string& cxx = "", Target target = Target::Host,
+              bool force = false, std::string* built_exe = nullptr) {
     if (files.empty()) return 0;
     if (!out.empty() && files.size() > 1) {
         std::cerr << "kinic build: -o задаётся для одного входного файла\n";
@@ -566,19 +742,18 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
     }
 
     // Генерация C++ проекта (все единицы загрузки в одну трансляционную).
+    // B-8: генерируем в память; .cpp не изменился и exe на месте — внешний
+    // компилятор не зовём (--force собирает принудительно).
     std::filesystem::create_directories("kinic_build");
     std::string cpp_path = "kinic_build/" + stem + ".cpp";
     std::string exe_path =
-        out.empty() ? "kinic_build/" + stem + ".exe" : out;
+        out.empty() ? "kinic_build/" + stem + (target_wants_exe(target) ? ".exe" : "")
+                    : out;
 
     {
-        std::ofstream f(cpp_path, std::ios::binary);
-        if (!f) {
-            std::cerr << "kinic build: не могу создать " << cpp_path << "\n";
-            return 2;
-        }
+        std::ostringstream gen;
         // «не добавлять ни байта»: сперва сканируем всё, что реально используется
-        kinii::CodeGen cg(diags, f);
+        kinii::CodeGen cg(diags, gen);
         if (freestanding) {
             cg.set_freestanding(true);
             std::cout << "freestanding: только kernel32, без CRT/libstdc++; "
@@ -600,12 +775,29 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
             cg.define_fns(driver.ast_of(fid));
         for (kinii::FileId fid : entries)
             cg.define_entry(driver.ast_of(fid));
-        f.close();
         if (!cg.ok()) {
             diags.render_all(std::cout, color);
             std::cout << "итог: " << diags.error_count()
                       << " ошибок(и) в поддержке бэкенда — код не собран\n";
             return 1;
+        }
+        std::string fresh = gen.str();
+        std::string existing;
+        bool have_cpp = read_file(cpp_path, existing);
+        if (have_cpp && existing == fresh && !force &&
+            std::filesystem::exists(exe_path)) {
+            std::cout << "без изменений: " << cpp_path
+                      << " актуален — компиляцию пропускаю (--force соберёт заново)\n";
+            if (built_exe) *built_exe = exe_path;
+            return 0;
+        }
+        if (!have_cpp || existing != fresh) {
+            std::ofstream f(cpp_path, std::ios::binary);
+            if (!f) {
+                std::cerr << "kinic build: не могу создать " << cpp_path << "\n";
+                return 2;
+            }
+            f << fresh;
         }
     }
 
@@ -636,7 +828,7 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
                   << std::strerror(spawn_errno) << "\n"
                   << "  подсказка: поставьте MinGW (g++) или укажите компилятор: "
                      "--cxx <путь> либо env KINII_CXX\n";
-        return 1;
+        return 3;
     }
     if (rc != 0) {
         // G-11: вывод внешнего компилятора пользователю не показываем — это шум
@@ -645,10 +837,11 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
                   << "): сгенерированный C++ не собрался\n"
                   << "  C++-файл: " << cpp_path << "\n"
                   << "  полный лог компилятора: " << log_path << "\n";
-        return 1;
+        return 3;
     }
     std::filesystem::remove(log_path);
     std::cout << "собрано: " << exe_path << "\n";
+    if (built_exe) *built_exe = exe_path;
     return 0;
 }
 
