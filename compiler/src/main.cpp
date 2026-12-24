@@ -167,6 +167,15 @@ int cmd_fmt(const std::vector<std::string>& files, bool inplace) {
         }
         kinii::DiagnosticEngine diags;
         kinii::FileId fid = diags.add_file(path, src);
+        // E-7.2: битый ввод — ошибка ≠0; stdout пуст, файл при -i не трогаем.
+        auto toks = kinii::lex_file(fid, src, diags);
+        auto prog = kinii::parse_file(fid, toks, diags);
+        (void)prog;
+        if (diags.had_errors()) {
+            diags.render_all(std::cerr, false);
+            std::cerr << "kinic fmt: файл не разобран — не форматирую: " << path << "\n";
+            return 1;
+        }
         std::string pretty = kinii::format_source(fid, src);
         if (inplace) {
             if (pretty != src) {

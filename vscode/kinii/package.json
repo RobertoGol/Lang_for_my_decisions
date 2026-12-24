@@ -79,8 +79,8 @@
             "properties": {
                 "kinii.serverPath": {
                     "type": "string",
-                    "default": "compiler/build/kinic.exe",
-                    "description": "Путь к kinic (абсолютный или от корня рабочей папки). Сервер проверяет код командой 'kinic lsp'."
+                    "default": "",
+                    "description": "Путь к kinic (абсолютный или от корня рабочей папки). Пусто (по умолчанию) — kinic из PATH. Сервер проверяет код командой 'kinic lsp'."
                 },
                 "kinii.hints": {
                     "type": "boolean",

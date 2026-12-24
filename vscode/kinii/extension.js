@@ -164,7 +164,9 @@ function handleRpc(msg) {
 
 function resolveKinic() {
     const cfg = vscode.workspace.getConfiguration('kinii');
-    const p = cfg.get('serverPath', 'compiler/build/kinic.exe');
+    const p = cfg.get('serverPath', '') || '';
+    // E-8.1: пустая настройка — kinic из PATH (чистая установка без правок).
+    if (!p) return 'kinic';
     if (path.isAbsolute(p)) return fs.existsSync(p) ? p : null;
     for (const ws of vscode.workspace.workspaceFolders || []) {
         const cand = path.join(ws.uri.fsPath, p);
@@ -311,8 +313,9 @@ const HINTS = [
      'функция: fn двойня(х: u32) -> u32 { return х * 2; }'],
     ['pub fn', 'pub fn ${1:имя}(${2:а: u32}) -> u32 {\n    return $3;\n}',
      'публичная функция (видна всем)'],
-    ['async fn', 'async fn ${1:имя}() {\n    $0\n}',
-     'async-функция (разбирается, пока работает как обычная)'],
+    ['sys.fs.read', 'sys.fs.read(${1:"файл.txt"})',
+     'чтение файла: FsResult { ok, text, err } — фаза S'],
+    ['sys.args', 'sys.args()', 'аргументы программы: list<string>'],
     ['handler', 'handler ${1:имя}(событие: ptr) {\n    $0\n}', 'обработчик прерывания'],
     ['entry', 'entry ${1:boot}() {\n    $2\n}', 'точка входа (альтернативная)'],
 
@@ -373,319 +376,11 @@ const SUGGEST_TRIGGER_CHARS = (() => {
 // протекал в вызов при наборе — меню «прыгало» между двумя видами.
 let richHintNext = 0; // метка времени, 0 = нет
 
-// Второй слой: собственные объявления (fn/let/const/struct/enum/node/isolate)
-// из редактируемого буфера + соседних *.vc/*.ctos файлов каталога. Соседей
-// читаем с кэшем по mtime — на каждый ход печатания лезть в диск не надо.
-// Сорт-группа '1' — ниже статической галереи (у галереи '0').
-
-const projSymCache = new Map(); // путь файла → { mtime, list }
-
-const KINII_KIND_OF = {
-    fn: vscode.CompletionItemKind.Function,
-    handler: vscode.CompletionItemKind.Function,
-    entry: vscode.CompletionItemKind.Function,
-    struct: vscode.CompletionItemKind.Struct,
-    enum: vscode.CompletionItemKind.Enum,
-    node: vscode.CompletionItemKind.Module,
-    isolate: vscode.CompletionItemKind.Module,
-    let: vscode.CompletionItemKind.Variable,
-    const: vscode.CompletionItemKind.Constant,
-};
-
-function scanDeclNames(text, fileLabel) {
-    const out = [];
-    text.split('\n').forEach((raw, i) => {
-        const line = raw.replace(/\/\/.*$/, '');
-        let m = /^(?:\s*)(pub\s+|async\s+)?(fn|handler|entry|struct|enum|node|isolate)\s+([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)/.exec(line);
-        if (m) {
-            // Сигнатура для описания: очищенная строка без хвоста тела.
-            let sig = line.trim();
-            if (!/\}\s*$/.test(sig)) {                   // не однострочна
-                const b = sig.indexOf('{');
-                if (b >= 0) sig = sig.slice(0, b);
-            }
-            sig = sig.trim().replace(/;$/, '');
-            out.push({
-                name: m[3],
-                kind: KINII_KIND_OF[m[2]] || vscode.CompletionItemKind.Function,
-                decl: (m[1] ? m[1].trim() + ' ' : '') + m[2] + ' ' + m[3],
-                sig,
-                file: fileLabel,
-                line: i + 1,
-            });
-            return;
-        }
-        // let имя = ...; let u32 имя = ...; let u32[1024] имя; let list<string> имя = ...;
-        // let имя: ptr = ...; let cell: raw имя = ...; const ИМЯ = ...;
-        // Правило имени: всё до '=' / ';' — «шапка»; имя — последний идент
-        // шапки БЕЗ «:типа» (и после суффикса 'cell: raw').
-        m = /^(?:\s*)(let|const)\s+([^=;\n]+?)\s*(?==|;)/.exec(line);
-        if (m) {
-            let part = m[2];
-            const cellraw = /^\s*cell\s*:\s*raw\b/.exec(part);
-            if (cellraw) part = part.slice(cellraw[0].length); // 'raw имя' → имя
-            const colon = part.indexOf(':');
-            if (colon >= 0) part = part.slice(0, colon);       // 'имя: тип' → имя
-            const nm = /([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*$/.exec(part);
-            if (nm) {
-                out.push({
-                    name: nm[1],
-                    kind: KINII_KIND_OF[m[1]],
-                    decl: m[1] + ' ' + nm[1],
-                    sig: line.trim().replace(/;$/, ''),
-                    file: fileLabel,
-                    line: i + 1,
-                });
-            }
-        }
-    });
-    return out;
-}
-
-// Прогрев кэша имен: node-fs НАПРЯМУЮ по диску. Через vscode.workspace.fs
-// (VFS редактора) на этом окружении чтение зависает — строка «прогрето»
-// в канале KINII живёт или умирает вместе с этимDiagnostic.
-const fs_promises = require('fs').promises;
-async function refreshProjectSymbols(doc) {
-    try {
-        const dir = path.dirname(doc.uri.fsPath);
-        const files = await fs_promises.readdir(dir);
-        for (const name of files) {
-            if (!/\.(vc|ctos)$/i.test(name)) continue;
-            const fp = path.join(dir, name);
-            try {
-                const st = await fs_promises.stat(fp);
-                const hit = projSymCache.get(fp);
-                if (hit && hit.mtime === st.mtimeMs) continue; // кэш свеж
-                const src = await fs_promises.readFile(fp, 'utf8');
-                projSymCache.set(fp, {
-                    mtime: st.mtimeMs,
-                    list: scanDeclNames(src, name),
-                    structs: scanStructFields(src),
-                });
-            } catch (e) {
-                say('свои имена: ' + name + ' не прочёлся — ' +
-                    (e && e.message ? e.message : e));
-            }
-        }
-    } catch (e) {
-        say('свои имена: каталог не прочёлся — ' + (e && e.message ? e.message : e));
-    }
-    // Лог прогрева — только когда число файлов реально изменилось.
-    if (projSymCache.size !== projCacheLogged) {
-        projCacheLogged = projSymCache.size;
-        say(`свои имена: прогрето файлов ${projCacheLogged}`);
-    }
-}
-
-let projCacheLogged = -1;
-
-// Синхронный сбор имен: буфер + уже прогретый кэш соседей (без ожиданий).
-// Фон-пополнение помечаем как fire-and-forget: ОБЕЩАНИЕ НЕ ЖДЁМ и ронять не даём.
-function collectProjectNames(doc) {
-    let buf;
-    try {
-        buf = scanDeclNames(doc.getText(), ''); // буфер — всегда свежий
-    } catch (e) {
-        say('свои имена: буфер не прочёлся — ' + (e && e.message ? e.message : e));
-        buf = [];
-    }
-    const names = buf;
-    const seen = new Set(names.map((n) => n.name));
-    for (const { list } of projSymCache.values()) {
-        for (const n of list) {
-            if (!seen.has(n.name)) { seen.add(n.name); names.push(n); }
-        }
-    }
-    return names;
-}
-
-// ---------- слой полей: текст после точки ----------
-
-// Встроенные члены (по SPEC «библиотека»). Ключи — путь ДО точки.
-const BUILTIN_MEMBERS = {
-    'sys': [
-        { name: 'exit', type: '(код) — код выхода: sys.exit(0);' },
-        { name: 'time.now', type: '() u64 — время в миллисекундах' },
-        { name: 'rnd.next', type: '(макс) — случайное 0..максимум-1' },
-    ],
-    'sys.time': [{ name: 'now', type: '() u64 — время в мс' }],
-    'sys.rnd': [{ name: 'next', type: '(макс) — случайное число' }],
-    'console': [
-        { name: 'print', type: '(...) — то же, что print' },
-        { name: 'read_input', type: '(подсказка) — прочитать строку' },
-        { name: 'read_line', type: '() — прочитать строку' },
-    ],
-};
-
-// Члены словаря map<K, V>. Тип всегда пишется явно (K1014), поэтому тип
-// переменной надёжно восстанавливается из буфера.
-const MAP_MEMBERS = [
-    { name: 'size', type: '.size / m.size() — число пар (len(m) тоже даёт)' },
-    { name: 'contains', type: '(ключ) — есть ли ключ в словаре (bool)' },
-    { name: 'remove', type: '(ключ) — убрать пару по ключу' },
-    { name: 'keys', type: '() → list<K> — все ключи словаря' },
-    { name: 'values', type: '() → list<V> — все значения словаря' },
-];
-
-// Тип переменной из буфера: «let Точка точка = …» или «let точка = Точка {».
-// Терпим к недопечатанной строке (без точки с запятой на конце).
-function varTypeInBuffer(doc, varName) {
-    let lines;
-    try {
-        lines = doc.getText().split('\n');
-    } catch (e) { return null; }
-    const re = new RegExp('^\\s*(?:let|const)\\s+([^=;]+?)\\s*(?==|;|$)');
-    for (let i = lines.length - 1; i >= 0; --i) {
-        const raw = lines[i].replace(/\/\/.*$/, '');
-        const m = re.exec(raw);
-        if (!m) continue;
-        let part = m[1];
-        const cellraw = /^\s*cell\s*:\s*raw\b/.exec(part);
-        if (cellraw) part = part.slice(cellraw[0].length);
-        // двоеточие срезаем только вне «<>» — в map<string, u32> это разделитель K и V
-        let colon = -1, depth = 0;
-        for (let c = 0; c < part.length; ++c) {
-            if (part[c] === '<' || part[c] === '[') ++depth;
-            else if (part[c] === '>' || part[c] === ']') --depth;
-            else if (part[c] === ':' && depth === 0) { colon = c; break; }
-        }
-        if (colon >= 0) part = part.slice(0, colon);
-        const nm = /([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*$/.exec(part);
-        if (!nm || nm[1] !== varName) continue;
-        const rest = part.slice(0, nm.index).trim();
-        if (/^[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*$/.test(rest)) return rest;
-        const lit = /=\s*([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*\{/.exec(raw);
-        if (lit) return lit[1];
-        return null;
-    }
-    return null;
-}
-
-// Объявленный тип map<K, V> для переменной: «let map<string, u32> цены = …».
-// Возвращает { k, v } или null. Сканируем от конца — как varTypeInBuffer.
-function varMapKVInBuffer(doc, varName) {
-    let lines;
-    try { lines = doc.getText().split('\n'); } catch (e) { return null; }
-    for (let i = lines.length - 1; i >= 0; --i) {
-        const raw = lines[i].replace(/\/\/.*$/, '');
-        const m = /^\s*(?:let|const)\s+map\s*<\s*([^<>,]+?)\s*,\s*([^<>,]+?)\s*>\s+([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*(?==|;|$)/.exec(raw);
-        if (!m || m[3] !== varName) continue;
-        return { k: m[1].trim(), v: m[2].trim() };
-    }
-    return null;
-}
-
-// Запись перебора: «for pair in prices», где prices — map<K, V>.
-// Возвращает { k, v } словаря-источника или null.
-function forPairKVInBuffer(doc, varName) {
-    let lines;
-    try { lines = doc.getText().split('\n'); } catch (e) { return null; }
-    const re = /^\s*for\s+([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s+in\s+([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*\{?\s*(?=$|\/\/)/;
-    for (let i = lines.length - 1; i >= 0; --i) {
-        const raw = lines[i].replace(/\/\/.*$/, '').trimEnd();
-        const m = re.exec(raw);
-        if (!m || m[1] !== varName) continue;
-        const kv = varMapKVInBuffer(doc, m[2]);
-        if (kv) return kv;
-    }
-    return null;
-}
-
-// Поля структур: имя структуры → [{ name, type }]. Вложенные поля не ждём.
-function scanStructFields(text) {
-    const out = new Map();
-    const lines = text.split('\n').map((l) => l.replace(/\/\/.*$/, ''));
-    for (let i = 0; i < lines.length; ++i) {
-        const head = /^\s*struct\s+([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*\{(.*)$/.exec(lines[i]);
-        if (!head) continue;
-        const fields = [];
-        let body = head[2];
-        while (i < lines.length) {
-            const re = /([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*)\s*:\s*([^;,}\n]+)/g;
-            let f;
-            while ((f = re.exec(body))) fields.push({ name: f[1], type: f[2].trim() });
-            if (body.indexOf('}') >= 0) break;
-            if (++i >= lines.length) break;
-            body = lines[i];
-        }
-        out.set(head[1], fields);
-    }
-    return out;
-}
-
-// Сводный индекс структур: буфер важнее соседних файлов.
-function structIndexFor(doc) {
-    let buf;
-    try {
-        buf = scanStructFields(doc.getText());
-    } catch (e) { buf = new Map(); }
-    for (const { structs } of projSymCache.values()) {
-        if (!structs) continue;
-        for (const [k, v] of structs) if (!buf.has(k)) buf.set(k, v);
-    }
-    return buf;
-}
-
-// «точка.х» / «sys.time.» / «цены.» → члены встроенных, словаря или поля структуры.
-function provideFieldHints(doc, owner, typed, rich) {
-    let list = null;
-    let origin = '';
-    let isFn = false;
-    if (BUILTIN_MEMBERS[owner]) {
-        origin = 'встроенное';
-        isFn = true;
-        list = BUILTIN_MEMBERS[owner].filter(
-            (f) => f.name.toLowerCase().startsWith(typed.toLowerCase()));
-    } else {
-        const mapKV = varMapKVInBuffer(doc, owner);
-        if (mapKV) {
-            origin = 'map<' + mapKV.k + ', ' + mapKV.v + '>';
-            isFn = true;
-            list = MAP_MEMBERS.filter(
-                (f) => f.name.toLowerCase().startsWith(typed.toLowerCase()));
-        }
-        if (!list || !list.length) {
-            const pairKV = forPairKVInBuffer(doc, owner);
-            if (pairKV) {
-                origin = 'запись map<' + pairKV.k + ', ' + pairKV.v +
-                         '> (pair.key / pair.value)';
-                const pairMembers = [
-                    { name: 'key', type: '(' + pairKV.k + ') — ключ пары' },
-                    { name: 'value', type: '(' + pairKV.v + ') — значение пары (можно менять)' },
-                ];
-                list = pairMembers.filter(
-                    (f) => f.name.toLowerCase().startsWith(typed.toLowerCase()));
-            }
-        }
-        if (!list || !list.length) {
-            const structs = structIndexFor(doc);
-            const stName = varTypeInBuffer(doc, owner);
-            if (stName && structs.has(stName)) {
-                origin = 'структура ' + stName;
-                list = structs.get(stName).filter(
-                    (f) => f.name.toLowerCase().startsWith(typed.toLowerCase()));
-            }
-        }
-    }
-    if (!list || !list.length) return null;
-    const items = [];
-    for (const f of list) {
-        const it = new vscode.CompletionItem(f.name,
-            isFn ? vscode.CompletionItemKind.Method
-                 : vscode.CompletionItemKind.Property);
-        it.insertText = f.name; // VS Code подставит сразу после точки
-        it.detail = origin + ' · ' + f.type;
-        if (rich) {
-            it.documentation = new vscode.MarkdownString(
-                '```kinii\n' + owner + '.' + f.name + ' — ' + f.type + '\n```');
-        }
-        it.sortText = '0' + f.name;
-        items.push(it);
-    }
-    say(`подсказки: поля '${owner}.' → ${items.length} (${origin}), допечатано '${typed}'`);
-    return items;
-}
+// ---------- подсказки: делегируем серверу (E-2/E-3) ----------
+// Клиент больше НЕ ищет объявления регулярками по буферу и диску: имена,
+// поля по типу и модули sys/console отдаёт сервер kinic (textDocument/completion).
+// Здесь остаётся только статическая галерея сниппетов HINTS (данные, не сканирование)
+// и клиентский UX (богатый/компактный вид, фильтр по префиксу).
 
 function provideSoftHints(doc, pos, ctx) {
     // Выключаемо настройкой kinii.hints.
@@ -696,85 +391,59 @@ function provideSoftHints(doc, pos, ctx) {
     // Не подсказываем внутри комментария.
     const before = doc.getText(new vscode.Range(new vscode.Position(pos.line, 0), pos));
     if (before.lastIndexOf('//') >= 0) return null;
-    // Режим вида: Ctrl+Space (Invoke) — богатый; буква-триггер — компактный.
+    // Богатый вид (Ctrl+Space) против компактного (буква-триггер): сервер
+    // отдаёт documentation всегда, клиент решает, показывать ли её.
     const INVOKE = (vscode.CompletionTriggerKind && vscode.CompletionTriggerKind.Invoke) || 0;
-    const kind = ctx ? ctx.triggerKind : 'нет-ctx';
     const rich = (ctx && ctx.triggerKind === INVOKE) ||
         (richHintNext && Date.now() - richHintNext < 1500);
     richHintNext = 0;
-
-    // --- слой полей: слово после точки («точка.х», «sys.») ---
-    // Поля структуры из её объявления; для встроенных — их члены.
-    const dotField = /([A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё_0-9]*(?:\.[A-Za-zА-Яа-яЁё_0-9]+)*)\.([A-Za-zА-Яа-яЁё_0-9]*)$/.exec(before);
-    if (dotField) return provideFieldHints(doc, dotField[1], dotField[2] || '', rich);
-
-    // Свой слой — синхронно из кэша; пополнение фоном к СЛЕДУЮЩЕМУ ходу.
-    const own = collectProjectNames(doc);
-    // Телеметрия меню: слово + сколько чего отдали (смотри Output → KINII).
     const m = /[A-Za-zА-Яа-яЁё0-9_]+$/.exec(before);
     const word = m ? m[0] : '';
-    // Фильтруем САМИ: доверие фильтру редактора сыграло злую шутку —
-    // он в этом окружении показывает список целиком. Префикс предсказуем:
-    // только то, что начинается со слова (регистр не важен, кириллица тоже).
     const lo = word.toLowerCase();
     const byPrefix = (label) => !word || label.toLowerCase().startsWith(lo);
-    let given = 0;
-    const items = [];
-    for (const [label, snippet, detail] of HINTS) {
-        if (!byPrefix(label)) continue;
-        const it = new vscode.CompletionItem(label, vscode.CompletionItemKind.Snippet);
-        it.insertText = new vscode.SnippetString(snippet);
-        it.sortText = '0' + label; // примеры — выше обычных имен из файла
-        it.detail = 'KINII: ' + detail; // строковая подпись в обоих видах
-        if (rich) it.documentation = new vscode.MarkdownString(detail);
-        items.push(it);
-        ++given;
-    }
-    for (const n of own) {
-        if (!byPrefix(n.name)) continue;
-        const it = new vscode.CompletionItem(n.name, n.kind);
-        const where = n.file ? 'файл ' + n.file + ', строка ' + n.line
-                             : 'в этом файле';
-        const body = n.sig || n.decl; // полная сигнатура строки (fn с типами!)
-        it.detail = 'твоё имя · ' + where + ' — ' + body;
-        if (rich) {
-            it.documentation = new vscode.MarkdownString(
-                '```kinii\n' + body + '\n```\n' + where);
+    return request('textDocument/completion', {
+        textDocument: { uri: doc.uri.toString() },
+        position: { line: pos.line, character: pos.character },
+    }).then((res) => {
+        const items = [];
+        const list = res && res.items ? res.items : [];
+        for (const it of list) {
+            const ci = new vscode.CompletionItem(
+                it.label, it.kind || vscode.CompletionItemKind.Text);
+            if (it.detail) ci.detail = it.detail;
+            if (rich && it.documentation && it.documentation.value)
+                ci.documentation = new vscode.MarkdownString(it.documentation.value);
+            ci.sortText = '1' + it.label; // ниже статической галереи ('0')
+            items.push(ci);
         }
-        it.sortText = '1' + n.name;
-        items.push(it);
-        ++given;
-    }
-    say(`подсказки: слово '${word}' | отдали ${given} (${HINTS.length} стата + ${own.length} своих)` +
-        ` | вид kind=${kind}`);
-    if (!given) return null; // слова нет и совпадений нет — меню не мешает набору
-    refreshProjectSymbols(doc).catch(() => { }); // прогрев, ответ придёт в следующий ход
-    return items;
+        for (const [label, snippet, detail] of HINTS) {
+            if (!byPrefix(label)) continue;
+            const ci = new vscode.CompletionItem(label, vscode.CompletionItemKind.Snippet);
+            ci.insertText = new vscode.SnippetString(snippet);
+            ci.sortText = '0' + label;
+            ci.detail = 'KINII: ' + detail;
+            if (rich) ci.documentation = new vscode.MarkdownString(detail);
+            items.push(ci);
+        }
+        say(`подсказки: сервер дал ${list.length} | слово '${word}'`);
+        return items.length ? items : null;
+    }).catch(() => null);
 }
 
-// ---------- форматтер (встроенный kinic fmt) ----------
+// ---------- форматтер: делегируем серверу (textDocument/formatting) ----------
 
-function formatDocument(edit) {
-    const doc = edit.document;
-    if (!server && !resolveKinic()) return [];
-    const kinic = resolveKinic();
-    if (!kinic) return [];
-    // Работаем через временный файл: kinic fmt читает файл и печатает в stdout.
-    const tmp = path.join(require('os').tmpdir(), 'kinii_fmt_' + path.basename(doc.uri.fsPath));
-    try { fs.writeFileSync(tmp, doc.getText(), 'utf8'); } catch (e) { return []; }
-    return new Promise((resolve) => {
-        const proc = spawn(kinic, ['fmt', tmp], { windowsHide: true });
-        let out = '';
-        proc.stdout.on('data', (d) => (out += d.toString('utf8')));
-        proc.on('exit', () => {
-            try { fs.unlinkSync(tmp); } catch (e) {}
-            // форматтер не судит: если вернул исходник (ошибки разбора) — не трогаем
-            if (!out || out === doc.getText()) { resolve([]); return; }
-            const end = doc.positionAt(doc.getText().length);
-            resolve([new vscode.TextEdit(new vscode.Range(new vscode.Position(0, 0), end), out)]);
-        });
-        proc.on('error', () => { try { fs.unlinkSync(tmp); } catch (e) {} resolve([]); });
-    });
+function formatDocument(doc) {
+    // Битый код: сервер отвечает null — правок нет (E-7.2), файл не трогаем.
+    return request('textDocument/formatting', {
+        textDocument: { uri: doc.uri.toString() },
+        options: { tabSize: 4, insertSpaces: true },
+    }).then((edits) => {
+        if (!edits || !edits.length) return [];
+        return edits.map((e) => new vscode.TextEdit(
+            new vscode.Range(e.range.start.line, e.range.start.character,
+                             e.range.end.line, e.range.end.character),
+            e.newText));
+    }).catch(() => []);
 }
 
 // ---------- активация ----------
@@ -782,18 +451,12 @@ function formatDocument(edit) {
 function activate(context) {
     collection = vscode.languages.createDiagnosticCollection('kinic');
     context.subscriptions.push(collection);
-    say('kinii подсказки v5 (node-fs прогрев на активации): активируюсь');
-    // Прогрев кэша имен до первого хода: документы, открытые до перезагрузки, НЕ тянут
-    // событие didOpen — поленимся по всем открытым сразу.
-    for (const d of vscode.workspace.textDocuments) {
-        if (d.languageId === 'kinii') refreshProjectSymbols(d).catch(() => { });
-    }
+    say('kinii: активируюсь (подсказки/диагностика — сервер kinic lsp)');
 
     context.subscriptions.push(
         vscode.workspace.onDidOpenTextDocument((d) => {
             if (d.languageId !== 'kinii') return;
             didOpen(d);
-            refreshProjectSymbols(d).catch(() => { }); // прогрев своих имён к первому ходу
         }),
         vscode.languages.registerHoverProvider('kinii', {
             // Подсказка под строкой: навёл/поставил курсор на имя — сервер
@@ -839,10 +502,43 @@ function activate(context) {
                 });
             },
         }),
+        // References (Shift+F12): все вхождения имени по проекту — сервером.
+        vscode.languages.registerReferenceProvider('kinii', {
+            provideReferences(doc, pos) {
+                return request('textDocument/references', {
+                    textDocument: { uri: doc.uri.toString() },
+                    position: { line: pos.line, character: pos.character },
+                    context: { includeDeclaration: true },
+                }).then((locs) => (locs || []).map((l) => new vscode.Location(
+                    vscode.Uri.parse(l.uri),
+                    new vscode.Range(l.range.start.line, l.range.start.character,
+                                     l.range.end.line, l.range.end.character))));
+            },
+        }),
+        // Rename (F2): сервер возвращает WorkspaceEdit по всем вхождениям.
+        vscode.languages.registerRenameProvider('kinii', {
+            provideRenameEdits(doc, pos, newName) {
+                return request('textDocument/rename', {
+                    textDocument: { uri: doc.uri.toString() },
+                    position: { line: pos.line, character: pos.character },
+                    newName,
+                }).then((res) => {
+                    const we = new vscode.WorkspaceEdit();
+                    if (res && res.changes)
+                        for (const uri of Object.keys(res.changes))
+                            we.set(vscode.Uri.parse(uri), (res.changes[uri] || []).map((e) =>
+                                new vscode.TextEdit(
+                                    new vscode.Range(e.range.start.line, e.range.start.character,
+                                                     e.range.end.line, e.range.end.character),
+                                    e.newText)));
+                    return we;
+                });
+            },
+        }),
         // Форматтер: Shift+Alt+F / команда «kinii.fmt» / форматирование при
         // сохранении, если включено editor.formatOnSave.
         vscode.languages.registerDocumentFormattingEditProvider('kinii', {
-            provideDocumentFormattingEdits: formatDocument,
+            provideDocumentFormattingEdits: (doc) => formatDocument(doc),
         }),
         vscode.workspace.onDidChangeTextDocument((e) => {
             if (e.document.languageId === 'kinii') didChange(e.document);

@@ -162,6 +162,27 @@ try {
     if ($p) { $out = (& $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
     if ($p -and $rc -eq 4 -and $out -match 'before' -and $out -notmatch 'after') { Ok 'sys_exit_probe (exit 4)' } else { Bad "sys_exit_probe (exit 4: rc=$rc)" }
 
+    # E-7: fmt идемпотентен; битый ввод — отказ ≠0, файл не трогаем
+    $fmtOk = $true
+    $fmtFiles = @(Get-ChildItem examples -Filter *.vc) + @(Get-ChildItem tests/probes -Filter *.vc)
+    foreach ($f in $fmtFiles) {
+        if ($f.Name -like 'broken*') { continue }
+        $o1 = (& $KINIC fmt $f.FullName 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) { $fmtOk = $false; Bad "fmt (parse fail: $($f.Name))"; break }
+        $tmpF = Join-Path $WORK 'fmt1.vc'
+        [IO.File]::WriteAllText($tmpF, $o1)
+        $o2 = (& $KINIC fmt $tmpF 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0 -or $o1.TrimEnd() -cne $o2.TrimEnd()) { $fmtOk = $false; Bad "fmt (not idempotent: $($f.Name))"; break }
+    }
+    if ($fmtOk) { Ok 'fmt (idempotent)' }
+    $brokenCopy = Join-Path $WORK 'fmt_broken.vc'
+    Copy-Item 'tests/probes/broken_fraction.vc' $brokenCopy
+    $before = (Get-FileHash $brokenCopy).Hash
+    & $KINIC fmt -i $brokenCopy *> $null
+    $fmtRc = $LASTEXITCODE
+    $after = (Get-FileHash $brokenCopy).Hash
+    if ($fmtRc -ne 0 -and $before -eq $after) { Ok 'fmt_broken (exit!=0, untouched)' } else { Bad "fmt_broken (exit!=0, untouched: rc=$fmtRc)" }
+
     # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты
 
     Write-Host "== итог: PASS=$script:PASS FAIL=$script:FAIL =="

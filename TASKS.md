@@ -462,36 +462,36 @@
 # ФАЗА E — Редактор: LSP, расширение, fmt
 
 ### E-1 Capabilities честно
-- [ ] E-1.1 Объявить в initialize только реализованное (acceptance: hover объявлен, если обрабатывается — сейчас обрабатывается, но не объявлен)
-- [ ] E-2.2 (E-1 продолжение) Completion/formatting объявлять после E-2/E-7 (acceptance: матрица capability↔тест)
+- [x] E-1.1 Объявить в initialize только реализованное (acceptance: hover объявлен, если обрабатывается — сейчас обрабатывается, но не объявлен)
+- [x] E-2.2 (E-1 продолжение) Completion/formatting объявлять после E-2/E-7 (acceptance: матрица capability↔тест)
 
 ### E-2 Completion на сервере
-- [ ] E-2.1 Имена в области видимости (acceptance: LSP-тест)
-- [ ] E-2.2 Поля после точки по типу из T-1 (acceptance: `p.` предлагает поля структуры cross-file)
-- [ ] E-2.3 Модули stdlib `sys.`/`console.` (acceptance: тест)
+- [x] E-2.1 Имена в области видимости (acceptance: LSP-тест)
+- [x] E-2.2 Поля после точки по типу из T-1 (acceptance: `p.` предлагает поля структуры cross-file)
+- [x] E-2.3 Модули stdlib `sys.`/`console.` (acceptance: тест)
 
 ### E-3 Убрать дубль логики из extension.js
-- [ ] E-3.1 Вырезать regex-скан символов из клиента (acceptance: extension.js не ищет объявления регулярками)
-- [ ] E-3.2 Удалить/заменить `tools/hints_*_test.js` на LSP-тесты (acceptance: старых тестов нет, новые зелёные)
+- [x] E-3.1 Вырезать regex-скан символов из клиента (acceptance: extension.js не ищет объявления регулярками)
+- [x] E-3.2 Удалить/заменить `tools/hints_*_test.js` на LSP-тесты (acceptance: старых тестов нет, новые зелёные)
 
 ### E-4 Синхронизация документов
-- [ ] E-4.1 Инкрементальный didChange или честный лимит «полная синхронизация» в доке (acceptance: решение записано)
-- [ ] E-4.2 Проект переопрашивается при didChangeWatchedFiles (acceptance: правка util.ctos обновляет диагностику main)
+- [x] E-4.1 Инкрементальный didChange или честный лимит «полная синхронизация» в доке (acceptance: решение записано) — решение: полная синхронизация (change:1), записано в vscode/kinii/README.md
+- [x] E-4.2 Проект переопрашивается при didChangeWatchedFiles (acceptance: правка util.ctos обновляет диагностику main)
 
 ### E-5 Проектная публикация диагностик
-- [ ] E-5.1 Ошибки импортированных файлов → их URI (acceptance: двухфайловый тест)
+- [x] E-5.1 Ошибки импортированных файлов → их URI (acceptance: двухфайловый тест)
 
 ### E-6 References/rename
-- [ ] E-6.1 `textDocument/references` (acceptance: тест)
-- [ ] E-6.2 `textDocument/rename` (acceptance: переименовывает все вхождения, компилятор после — чист)
+- [x] E-6.1 `textDocument/references` (acceptance: тест)
+- [x] E-6.2 `textDocument/rename` (acceptance: переименовывает все вхождения, компилятор после — чист)
 
 ### E-7 fmt
-- [ ] E-7.1 Идемпотентность на всех примерах: fmt(fmt(x))==fmt(x) (acceptance: тест)
-- [ ] E-7.2 Битый ввод → ошибка ≠0, файл не трогать при -i (acceptance: тест)
+- [x] E-7.1 Идемпотентность на всех примерах: fmt(fmt(x))==fmt(x) (acceptance: тест)
+- [x] E-7.2 Битый ввод → ошибка ≠0, файл не трогать при -i (acceptance: тест)
 
 ### E-8 Установка расширения
-- [ ] E-8.1 serverPath по умолчанию: kinic в PATH (acceptance: чистая установка без правок)
-- [ ] E-8.2 Инструкция vsce package в README расширения (acceptance: шаги ведут к VSIX)
+- [x] E-8.1 serverPath по умолчанию: kinic в PATH (acceptance: чистая установка без правок)
+- [x] E-8.2 Инструкция vsce package в README расширения (acceptance: шаги ведут к VSIX)
 
 # ФАЗА M — MiniOS: один язык, байткод-бэкенд
 

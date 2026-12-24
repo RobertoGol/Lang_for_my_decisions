@@ -145,6 +145,21 @@ if [ -n "$p" ] && [ $RC -eq 0 ] && printf '%s' "$OUT" | grep -qF "число? 42
 p="$(run_custom sys_exit_probe)"; OUT=""; RC=-1; [ -n "$p" ] && run_checked "$p"
 if [ -n "$p" ] && [ $RC -eq 4 ] && printf '%s' "$OUT" | grep -q "before" && ! printf '%s' "$OUT" | grep -q "after"; then ok "sys_exit_probe (exit 4)"; else bad "sys_exit_probe (exit 4: rc=$RC)"; fi
 
+# E-7: fmt идемпотентен на всех примерах/пробах; битый ввод — отказ, файл цел
+fmt_ok=1
+for f in examples/*.vc tests/probes/*.vc; do
+  case "$f" in *broken*) continue;; esac
+  "$KINIC" fmt "$f" > "$WORK/fmt1.out" 2>/dev/null || { fmt_ok=0; echo "fmt parse fail: $f"; break; }
+  "$KINIC" fmt "$WORK/fmt1.out" > "$WORK/fmt2.out" 2>/dev/null || { fmt_ok=0; echo "fmt second fail: $f"; break; }
+  cmp -s "$WORK/fmt1.out" "$WORK/fmt2.out" || { fmt_ok=0; echo "fmt not idempotent: $f"; break; }
+done
+if [ $fmt_ok -eq 1 ]; then ok "fmt (idempotent)"; else bad "fmt (idempotent)"; fi
+cp tests/probes/broken_fraction.vc "$WORK/fmt_broken.vc"
+sum_before="$(md5sum "$WORK/fmt_broken.vc" | awk '{print $1}')"
+"$KINIC" fmt -i "$WORK/fmt_broken.vc" >/dev/null 2>&1; fmt_rc=$?
+sum_after="$(md5sum "$WORK/fmt_broken.vc" | awk '{print $1}')"
+if [ $fmt_rc -ne 0 ] && [ "$sum_before" = "$sum_after" ]; then ok "fmt_broken (exit!=0, untouched)"; else bad "fmt_broken (exit!=0, untouched: rc=$fmt_rc)"; fi
+
 # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты (opt_list_side/opt_struct_side)
 
 echo "== итог: PASS=$PASS FAIL=$FAIL =="
