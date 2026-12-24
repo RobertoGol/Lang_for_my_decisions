@@ -1,0 +1,6 @@
+interface Foo {
+}
+
+app_entry {
+    print(1);
+}

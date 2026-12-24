@@ -45,8 +45,13 @@ public:
         }
         while (!check(Tok::Eof)) {
             size_t before = i_;
+            size_t errs = dg_.error_count();
             auto st = parse_top();
             if (st) prog->body.push_back(std::move(st));
+            if (dg_.error_count() != errs) {
+                uint32_t ll = (i_ > before) ? toks_[i_ - 1].begin.line : peek().begin.line;
+                recover_sync(ll);
+            }
             if (i_ == before) advance(); // страховка от зацикливания
         }
         // Незакрытые скобки: показываем, ГДЕ открыта и ЧЕГО не хватает в конце.
@@ -453,8 +458,13 @@ private:
         st->span.begin = lb.begin;
         while (!check(Tok::RBrace) && !check(Tok::Eof)) {
             size_t before = i_;
+            size_t errs = dg_.error_count();
             auto s = parse_stmt();
             if (s) st->body.push_back(std::move(s));
+            if (dg_.error_count() != errs) {
+                uint32_t ll = (i_ > before) ? toks_[i_ - 1].begin.line : peek().begin.line;
+                recover_sync(ll);
+            }
             if (i_ == before) advance();
         }
         if (match(Tok::RBrace)) braces_.pop_back();
@@ -609,6 +619,88 @@ private:
         return st;
     }
 
+    // Фантомные ключевые слова (F-5): токены есть, конструкции нет.
+    // Честный один отказ K1017 вместо каскада K1012/K1001.
+    static bool is_phantom(Tok t) {
+        switch (t) {
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return true;
+            default: return false;
+        }
+    }
+
+    StmtP reject_reserved() {
+        const Token& kw = advance();
+        dg_.error("K1017",
+                  "ключевое слово '" + kw.text +
+                      "' зарезервировано, но пока не реализовано в KINII",
+                  span_of(kw))
+            .hint("зарезервированные слова появятся в будущих фазах языка; сейчас используйте обычные конструкции")
+            .emit();
+        // Пропускаем всё объявление целиком: до ';' (съесть), до закрытой
+        // фигурной пары блока, до чужой '}'/EOF или до следующей инструкции.
+        uint32_t kw_line = kw.begin.line;
+        int depth = 0;
+        bool saw_brace = false;
+        while (!check(Tok::Eof)) {
+            Tok t = peek().type;
+            if (depth == 0 && t == Tok::Semi) { advance(); return nullptr; }
+            if (depth == 0 && t == Tok::RBrace) return nullptr;
+            if (depth == 0 && saw_brace) return nullptr;
+            if (depth == 0 && peek().begin.line > kw_line && is_stmt_starter(t)) return nullptr;
+            if (t == Tok::LBrace) { depth++; saw_brace = true; }
+            else if (t == Tok::RBrace) { depth--; advance(); continue; }
+            else if (t == Tok::LParen || t == Tok::LBracket) depth++;
+            else if (t == Tok::RParen || t == Tok::RBracket) {
+                if (depth == 0) return nullptr;
+                depth--;
+            }
+            advance();
+        }
+        return nullptr;
+    }
+
+    bool is_stmt_starter(Tok t) const {
+        switch (t) {
+            case Tok::KwLet: case Tok::KwConst: case Tok::KwIf: case Tok::KwWhile:
+            case Tok::KwLoop: case Tok::KwFor: case Tok::KwReturn: case Tok::KwBreak:
+            case Tok::KwContinue: case Tok::KwDecide: case Tok::KwFn: case Tok::KwPub:
+            case Tok::KwPriv: case Tok::KwAsync: case Tok::KwEntry: case Tok::KwHandler:
+            case Tok::KwImport: case Tok::KwStruct: case Tok::KwEnum: case Tok::KwNode:
+            case Tok::KwIsolate: case Tok::KwAppEntry:
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn: case Tok::KwFrom:
+            case Tok::KwAs: case Tok::KwAwait: case Tok::KwMove: case Tok::KwType:
+            case Tok::KwOperator: case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return true;
+            default: return false;
+        }
+    }
+
+    // Восстановление после ошибки инструкции (F-4): пропускаем мусор до
+    // ';' (съедаем), '}'/EOF (не съедаем) или ключевого слова следующей
+    // инструкции (на новой строке, либо после уже пропущенного мусора).
+    void recover_sync(uint32_t last_line) {
+        int depth = 0;
+        bool progressed = false;
+        while (!check(Tok::Eof)) {
+            Tok t = peek().type;
+            if (depth == 0 && t == Tok::Semi) { advance(); return; }
+            if (depth == 0 && t == Tok::RBrace) return;
+            if (depth == 0 && peek().begin.line > last_line && is_stmt_starter(t)) return;
+            if (depth == 0 && progressed && is_stmt_starter(t)) return;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::LBrace) depth++;
+            else if (t == Tok::RParen || t == Tok::RBracket || t == Tok::RBrace) {
+                if (depth == 0) return;
+                depth--;
+            }
+            advance();
+            progressed = true;
+        }
+    }
+
     StmtP parse_stmt() {
         switch (peek().type) {
             case Tok::KwLet: return parse_let(false);
@@ -645,6 +737,11 @@ private:
                 return st;
             }
             case Tok::KwFn: return parse_fn();
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return reject_reserved();
             case Tok::LBrace: return parse_block();
             case Tok::At: {
                 Span sp = span_of(peek());
@@ -701,6 +798,11 @@ private:
                 return parse_fn();
             case Tok::KwLet: return parse_let(false);
             case Tok::KwConst: return parse_let(true);
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return reject_reserved();
             case Tok::Bridge: {
                 dg_.error("K1011", "оператор '&-' убран из языка v3", span_of(peek()))
                     .hint("импорт теперь обычный: import \"файл.ctos\";")
@@ -945,11 +1047,45 @@ private:
                 call->span.begin = e->span.begin;
                 call->kids.push_back(std::move(e));
                 if (!check(Tok::RParen)) {
-                    do {
-                        ExprP a = parse_expr();
-                        if (!a) break;
-                        call->kids.push_back(std::move(a));
-                    } while (match(Tok::Comma));
+                    bool named_reported = false;
+                    while (!check(Tok::RParen) && !check(Tok::Eof)) {
+                        if (check(Tok::Ident) && peek(1).type == Tok::Colon) {
+                            // Именованные аргументы (f(a: 1)) не поддержаны:
+                            // одна K1016 на вызов, сам аргумент пропускаем (F-3.2).
+                            const Token& nm = peek();
+                            if (!named_reported) {
+                                dg_.error("K1016",
+                                          "именованные аргументы пока не поддерживаются: '" +
+                                              nm.text + ":'",
+                                          span_of(nm))
+                                    .hint("передавайте аргументы позиционно: f(1, 2)")
+                                    .emit();
+                                named_reported = true;
+                            }
+                            advance(); // имя
+                            advance(); // ':'
+                            auto dummy = std::make_unique<Expr>(Expr::Num);
+                            dummy->text = "0";
+                            dummy->span = span_of(nm);
+                            call->kids.push_back(std::move(dummy));
+                            int depth = 0;
+                            while (!check(Tok::Eof)) {
+                                Tok tt = peek().type;
+                                if (depth == 0 && (tt == Tok::Comma || tt == Tok::RParen)) break;
+                                if (tt == Tok::LParen || tt == Tok::LBracket || tt == Tok::LBrace) depth++;
+                                else if (tt == Tok::RParen || tt == Tok::RBracket || tt == Tok::RBrace) {
+                                    if (depth == 0) break;
+                                    depth--;
+                                }
+                                advance();
+                            }
+                        } else {
+                            ExprP a = parse_expr();
+                            if (!a) break;
+                            call->kids.push_back(std::move(a));
+                        }
+                        if (!match(Tok::Comma)) break;
+                    }
                 }
                 expect(Tok::RParen, "')' после аргументов вызова");
                 call->span = span_loc(call->span.begin, prev_end());
@@ -1134,6 +1270,37 @@ private:
                     advance();
                     while (check(Tok::Unknown) && !check(Tok::Eof)) advance();
                     return parse_primary();
+                }
+                if (is_phantom(t.type)) {
+                    Span sp = span_of(t);
+                    std::string w = t.text;
+                    advance();
+                    dg_.error("K1017",
+                              "ключевое слово '" + w +
+                                  "' зарезервировано, но пока не реализовано в KINII",
+                              sp)
+                        .hint("зарезервированные слова появятся в будущих фазах языка")
+                        .emit();
+                    // Хвост вроде `foo()` пропускаем, возвращаем фиктивный 0:
+                    // иначе следом сыплются K1001/K1012 (каскад, F-3).
+                    int depth = 0;
+                    while (!check(Tok::Eof)) {
+                        Tok tt = peek().type;
+                        if (depth == 0 && (tt == Tok::Comma || tt == Tok::RParen ||
+                                           tt == Tok::RBracket || tt == Tok::Semi ||
+                                           tt == Tok::RBrace || tt == Tok::Colon))
+                            break;
+                        if (tt == Tok::LParen || tt == Tok::LBracket || tt == Tok::LBrace) depth++;
+                        else if (tt == Tok::RParen || tt == Tok::RBracket || tt == Tok::RBrace) {
+                            if (depth == 0) break;
+                            depth--;
+                        }
+                        advance();
+                    }
+                    auto e = std::make_unique<Expr>(Expr::Num);
+                    e->text = "0";
+                    e->span = sp;
+                    return e;
                 }
                 dg_.error("K1012", "ожидалось выражение (значение), а найдено " + describe(t),
                           span_of(t))

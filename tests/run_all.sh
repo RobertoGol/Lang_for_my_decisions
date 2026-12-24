@@ -70,6 +70,23 @@ if "$KINIC" check examples/priv_caller.vc examples/priv_fixture.ctos >/dev/null 
   bad "priv_call (должен падать K2022, а проходит)"
 else ok "priv_call (негатив)"; fi
 
+# F: точные коды и число диагностик — каскадов быть не должно (F-3/F-4/F-5/F-8)
+diag_expect() { # файл код ожидаемое_число_ошибок
+  local f="tests/probes/$1.vc" code="$2" want="$3" out n
+  out="$("$KINIC" check "$f" 2>&1)" || true
+  n="$(printf '%s' "$out" | grep -c 'error\[' || true)"
+  if [ "$n" = "$want" ] && printf '%s' "$out" | grep -q "$code"; then
+    ok "$1 (diag $code x$want)"
+  else
+    bad "$1 (diag: ждали $code x$want, получили ошибок=$n)"; printf '%s\n' "$out" | head -5
+  fi
+}
+diag_expect broken_fraction K0007 1
+diag_expect broken_named_args K1016 1
+diag_expect broken_phantom K1017 1
+diag_expect broken_bin_digit K0003 1
+diag_expect broken_unclosed K1008 1
+
 # --- known-failures (H-5): пробы AUDIT, ещё сломаны. НЕ влияют на exit code:
 # секция честно печатает, что именно ещё не работает; после фаз T/O пробы
 # переезжают в точные/негативные тесты (строка FIXED? — сигнал к переносу).

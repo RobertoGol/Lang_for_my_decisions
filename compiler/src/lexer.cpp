@@ -119,78 +119,139 @@ Token lex_ident(Lexer& L) {
 Token lex_number(Lexer& L, DiagnosticEngine& dg) {
     SourceLocation b = L.here();
     size_t start = L.pos;
+    auto span_to = [&](size_t p) {
+        return Span{L.fid, b, SourceLocation{b.line, b.col + (uint32_t)(p - start), (uint32_t)p}};
+    };
+    (void)span_to;
+    auto full_text = [&]() { return L.src.substr(start, L.pos - start); };
 
+    // HEX 0x... (подчёркивания-разделители разрешены: 0xFF_FF)
     if (L.cur() == '0' && (L.cur(1) == 'x' || L.cur(1) == 'X')) {
         L.bump();
         L.bump();
-        size_t hex_start = L.pos;
-        while (is_hex(L.cur())) L.bump();
-        if (L.pos == hex_start) {
-            // Цифр после 0x нет: съедаем прилипшие буквы, чтобы подсветить всё сразу.
+        std::string digits;
+        while (is_hex(L.cur()) || L.cur() == '_') {
+            if (L.cur() != '_') digits.push_back(L.cur());
+            L.bump();
+        }
+        if (digits.empty()) {
             while (ident_cont(L.cur())) L.bump();
-            std::string full = L.src.substr(start, L.pos - start);
+            std::string full = full_text();
             Span sp = L.span_of(b);
             dg.error("K0004", "после '0x' ожидаются шестнадцатеричные цифры: '" + full + "'", sp)
-                .hint("в 0x-числах допустимы только 0-9 и a-f/A-F")
-                .fix("как должно выглядеть:",
-                     "let ptr addr = 0x11000000;")
+                .hint("в 0x-числах допустимы только 0-9, a-f/A-F и подчёркивания")
+                .fix("как должно выглядеть:", "let ptr addr = 0x11000000;")
                 .emit();
-            return L.make(Tok::Unknown, b, std::move(full));
+            return L.make(Tok::Number, b, "0");
         }
-    } else {
-        while (is_digit(L.cur())) L.bump();
-
-        // Честная проверка B-08: ведущий ноль честно запрещён — KINII
-        // десятичный, а C++ молча понимал бы 010 как восьмеричное 8.
-        // «0.5» здесь не кандидат — для него честная K0007 про дробные.
-        if (L.src[start] == '0' && L.pos - start > 1 && is_digit(L.src[start + 1])) {
-            std::string full = L.src.substr(start, L.pos - start);
+        if (ident_start(L.cur())) {
+            while (ident_cont(L.cur())) L.bump();
+            std::string full = full_text();
             Span sp = L.span_of(b);
-            dg.error("K0010",
-                     "ведущий ноль запрещён: '" + full + "' — KINII десятичный",
-                     sp)
-                .hint("C++ молча счёл бы это восьмеричным числом")
-                .fix("как должно выглядеть:",
-                     "let u32 count = 10;      // просто десятичное\n"
-                     "let ptr addr = 0x10;     // если нужна шестнадцатеричная запись")
+            dg.error("K0003", "число не может содержать буквы: '" + full + "'", sp)
+                .hint("в 0x-числах допустимы только 0-9 и a-f/A-F")
                 .emit();
+            return L.make(Tok::Number, b, "0");
         }
+        return L.make(Tok::Number, b, "0x" + digits);
     }
 
-    // Дробные числа пока не поддерживаются — объясняем это сразу.
+    // BIN 0b... (F-8.2: официальный синтаксис; 0b102 — одна K0003)
+    if (L.cur() == '0' && (L.cur(1) == 'b' || L.cur(1) == 'B')) {
+        L.bump();
+        L.bump();
+        std::string bits;
+        while (L.cur() == '0' || L.cur() == '1' || L.cur() == '_') {
+            if (L.cur() != '_') bits.push_back(L.cur());
+            L.bump();
+        }
+        if (bits.empty()) {
+            while (ident_cont(L.cur())) L.bump();
+            std::string full = full_text();
+            Span sp = L.span_of(b);
+            dg.error("K0004", "после '0b' ожидаются бинарные цифры 0/1: '" + full + "'", sp)
+                .hint("запись вида 0b1010")
+                .emit();
+            return L.make(Tok::Number, b, "0");
+        }
+        if (ident_start(L.cur()) || (L.cur() >= '2' && L.cur() <= '9')) {
+            while (ident_cont(L.cur())) L.bump();
+            std::string full = full_text();
+            Span sp = L.span_of(b);
+            dg.error("K0003", "в бинарном числе недопустимая цифра/буква: '" + full + "'", sp)
+                .hint("в 0b-числах допустимы только 0, 1 и подчёркивания")
+                .fix("как должно выглядеть:", "let u32 x = 0b1010;")
+                .emit();
+            return L.make(Tok::Number, b, "0");
+        }
+        // значение в десятичной записи (произвольно длинное, без переполнения)
+        std::string dec = "0";
+        for (char ch : bits) {
+            int carry = (ch == '1') ? 1 : 0;
+            for (size_t i = dec.size(); i-- > 0;) {
+                int v = (dec[i] - '0') * 2 + carry;
+                dec[i] = char('0' + (v % 10));
+                carry = v / 10;
+            }
+            if (carry) dec = "1" + dec;
+        }
+        size_t nz = dec.find_first_not_of('0');
+        if (nz != std::string::npos) dec.erase(0, nz); else dec = "0";
+        return L.make(Tok::Number, b, std::move(dec));
+    }
+
+    // DEC (подчёркивания-разделители: 1_000_000)
+    std::string digits;
+    while (is_digit(L.cur()) || L.cur() == '_') {
+        if (L.cur() != '_') digits.push_back(L.cur());
+        L.bump();
+    }
+
+    // Дробные числа не поддерживаются. Точку и хвост СЪЕДАЕМ (F-3.1):
+    // прежний код не съедал точку, и парсер видел «1 . 5» → каскад K1001.
     if (L.cur() == '.' && is_digit(L.cur(1))) {
+        L.bump(); // точка
+        while (is_digit(L.cur()) || L.cur() == '_') L.bump();
+        while (ident_cont(L.cur())) L.bump(); // хвост вида e3
+        std::string full = full_text();
         Span sp = L.span_of(b);
-        dg.error("K0007", "дробные числа пока не поддерживаются в KINII", sp)
+        dg.error("K0007", "дробные числа пока не поддерживаются в KINII: '" + full + "'", sp)
             .hint("для работы с дробями используйте целые с масштабированием: 1500 вместо 1.5")
             .emit();
-        while (is_digit(L.cur())) L.bump();
+        return L.make(Tok::Number, b, digits.empty() ? "0" : digits);
     }
 
-    // 50x — число с прилипшими буквами: частая опечатка.
+    // Число с прилипшими буквами (50x) — одна K0003, токен остаётся числом,
+    // чтобы парсер не сыпал следом K1012 (F-3).
     if (ident_start(L.cur())) {
         while (ident_cont(L.cur())) L.bump();
-        std::string full = L.src.substr(start, L.pos - start);
+        std::string full = full_text();
         Span sp = L.span_of(b);
         dg.error("K0003", "число не может содержать буквы: '" + full + "'", sp)
-            .hint("если это шестнадцатеричное число — добавьте префикс 0x")
-            .hint("если это два разных токена — разделите их пробелом")
+            .hint("числовые литералы: 123, 0xFF, 0b101, 1_000 — цифры, префикс и подчёркивания")
             .fix("как должно выглядеть:",
                  "let u32 count = 50;      // десятичное\n"
                  "let ptr addr = 0x50FF;   // шестнадцатеричное")
             .emit();
-        return L.make(Tok::Unknown, b, std::move(full));
+        return L.make(Tok::Number, b, digits.empty() ? "0" : digits);
     }
 
-    std::string text = L.src.substr(start, L.pos - start);
-    // Честная нормализация B-08: ведущий ноль уже честно показан как K0010;
-    // токен обязан честно нести десятичное значение, чтобы бракованный
-    // литерал не превращался кодегеном в окталь C++.
-    if (text.size() > 1 && text[0] == '0' && is_digit(text[1])) {
-        size_t nz = text.find_first_not_of('0');
-        text.erase(0, nz == std::string::npos ? text.size() - 1 : nz);
+    // Ведущий ноль запрещён (B-08): в KINII десятичный синтаксис, а C++
+    // молча понял бы 010 как восьмеричное. Токен нормализуем без нулей.
+    if (digits.size() > 1 && digits[0] == '0') {
+        Span sp = L.span_of(b);
+        dg.error("K0010", "ведущий ноль запрещён: '" + full_text() + "' — KINII десятичный", sp)
+            .hint("C++ молча счёл бы это восьмеричным числом")
+            .fix("как должно выглядеть:",
+                 "let u32 count = 10;      // просто десятичное\n"
+                 "let ptr addr = 0x10;     // если нужна шестнадцатеричная запись")
+            .emit();
+        size_t nz = digits.find_first_not_of('0');
+        digits = (nz == std::string::npos) ? "0" : digits.substr(nz);
     }
-    return L.make(Tok::Number, b, std::move(text));
+    return L.make(Tok::Number, b, std::move(digits));
 }
+
 
 Token lex_string(Lexer& L, DiagnosticEngine& dg) {
     SourceLocation b = L.here();
@@ -215,6 +276,58 @@ Token lex_string(Lexer& L, DiagnosticEngine& dg) {
                 case '0': value.push_back('\0'); L.bump(); break;
                 case '\\': value.push_back('\\'); L.bump(); break;
                 case '"': value.push_back('"'); L.bump(); break;
+                case 'u': {
+                    // \uXXXX — кодпоинт в UTF-8 (F-9.1); пара суррогатов склеивается.
+                    auto hex4 = [&](size_t off) -> int {
+                        int v = 0;
+                        for (int k = 0; k < 4; k++) {
+                            char h = L.cur(off + (size_t)k);
+                            if (!is_hex(h)) return -1;
+                            v = v * 16 + (is_digit(h) ? h - '0'
+                                       : (h >= 'a' && h <= 'f') ? h - 'a' + 10
+                                       : h - 'A' + 10);
+                        }
+                        return v;
+                    };
+                    int cp = hex4(1);
+                    if (cp < 0) {
+                        Span sp = L.span_of(L.here());
+                        dg.warning("K0008", "неверная escape-последовательность '\\u' — нужен код из 4 hex-цифр",
+                                   sp)
+                            .hint("пример: \\u041F — буква «П»")
+                            .emit();
+                        value.push_back('\\');
+                        value.push_back('u');
+                        L.bump();
+                        break;
+                    }
+                    L.bump(); // u
+                    for (int k = 0; k < 4; k++) L.bump();
+                    if (cp >= 0xD800 && cp <= 0xDBFF && L.cur() == '\\' && L.cur(1) == 'u') {
+                        int lo = hex4(2);
+                        if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            L.bump(); L.bump();
+                            for (int k = 0; k < 4; k++) L.bump();
+                        }
+                    }
+                    if (cp < 0x80) {
+                        value.push_back((char)cp);
+                    } else if (cp < 0x800) {
+                        value.push_back((char)(0xC0 | (cp >> 6)));
+                        value.push_back((char)(0x80 | (cp & 0x3F)));
+                    } else if (cp < 0x10000) {
+                        value.push_back((char)(0xE0 | (cp >> 12)));
+                        value.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                        value.push_back((char)(0x80 | (cp & 0x3F)));
+                    } else {
+                        value.push_back((char)(0xF0 | (cp >> 18)));
+                        value.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+                        value.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+                        value.push_back((char)(0x80 | (cp & 0x3F)));
+                    }
+                    break;
+                }
                 default: {
                     Span sp = L.span_of(L.here());
                     dg.warning("K0008", "неизвестная escape-последовательность '\\" +

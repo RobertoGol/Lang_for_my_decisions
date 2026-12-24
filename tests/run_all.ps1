@@ -91,6 +91,19 @@ try {
     & $KINIC check examples/priv_caller.vc examples/priv_fixture.ctos | Out-Null
     if ($LASTEXITCODE -eq 0) { Bad 'priv_call (должен падать K2022, а проходит)' } else { Ok 'priv_call (негатив)' }
 
+    # F: точные коды и число диагностик (каскадов быть не должно)
+    function DiagExpect($name, $code, $want) {
+        $out = (& $KINIC check "tests/probes/$name.vc" 2>&1 | Out-String)
+        $n = ([regex]::Matches($out, 'error\[')).Count
+        if ($n -eq $want -and $out -match $code) { Ok "$name (diag $code x$want)" }
+        else { Bad "$name (diag: ждали $code x$want, получили ошибок=$n)" }
+    }
+    DiagExpect 'broken_fraction' 'K0007' 1
+    DiagExpect 'broken_named_args' 'K1016' 1
+    DiagExpect 'broken_phantom' 'K1017' 1
+    DiagExpect 'broken_bin_digit' 'K0003' 1
+    DiagExpect 'broken_unclosed' 'K1008' 1
+
     Write-Host '--- known-failures (H-5, на exit code не влияют) ---'
     Get-ChildItem 'tests/probes/knownfail/*.vc' | ForEach-Object {
         $name = $_.BaseName

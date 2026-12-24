@@ -10,6 +10,7 @@
 #include <functional>
 #include <iostream>
 #include <sstream>
+#include <unordered_set>
 
 namespace kinii {
 
@@ -67,6 +68,34 @@ std::string dotted_path(const Expr* e) {
         return base + "." + e->field;
     }
     return "";
+}
+
+
+// F-7.1: список ключевых слов C++20. Имя KINII, совпадающее с ключевым
+// словом C++, в C++ недопустимо — cpp_name() добавляет префикс kn__.
+// Сейчас префикс получают только ключевые слова (не-keyword имена —
+ // тождество, поэтому проводка по подмножеству сайтов безопасна);
+// равномерный манглинг ВСЕХ имён (защита от коллизии kn__class) — G-7.
+bool is_cpp_keyword(const std::string& n) {
+    static const std::unordered_set<std::string> kws = {
+        "alignas","alignof","and","and_eq","asm","auto","bitand","bitor",
+        "bool","break","case","catch","char","char8_t","char16_t","char32_t",
+        "class","compl","concept","const","consteval","constexpr","constinit",
+        "continue","co_await","co_return","co_yield","decltype","default",
+        "delete","do","double","dynamic_cast","else","enum","explicit",
+        "export","extern","false","float","for","friend","goto","if",
+        "inline","int","long","mutable","namespace","new","noexcept","not",
+        "not_eq","nullptr","operator","or","or_eq","private","protected",
+        "public","register","reinterpret_cast","requires","return","short",
+        "signed","sizeof","static","static_assert","static_cast","struct",
+        "switch","template","this","thread_local","throw","true","try",
+        "typedef","typeid","typename","union","unsigned","using","virtual",
+        "void","volatile","wchar_t","while","xor","xor_eq"};
+    return kws.count(n) != 0;
+}
+
+std::string cpp_name(const std::string& n) {
+    return is_cpp_keyword(n) ? ("kn__" + n) : n;
 }
 
 } // namespace
@@ -519,8 +548,9 @@ std::string CodeGen::gen_expr(const Expr* e) {
     switch (e->kind) {
         case Expr::Num:
         case Expr::Bool:
+            return e->text; // литералы true/false — валидный C++, не имена
         case Expr::Ident:
-            return e->text;
+            return cpp_name(e->text);
         case Expr::Str:
             return "std::string(\"" + cxx_escape(e->text) + "\")";
         case Expr::Binary: {
@@ -867,7 +897,7 @@ void CodeGen::gen_stmt(Stmt* s) {
                                   s->kids[0]->kind == Expr::Ident &&
                                   map_vars_.count(s->kids[0]->text) > 0;
             if (over_map) entry_vars_.insert(s->name);
-            line("for (auto& " + s->name + " : " + src + ") {");
+            line("for (auto& " + cpp_name(s->name) + " : " + src + ") {");
             ind_++;
             if (!s->body.empty() && s->body[0] && s->body[0]->kind == Stmt::Block)
                 gen_body(s->body[0]->body);
@@ -954,7 +984,7 @@ void CodeGen::gen_stmt(Stmt* s) {
                 } else {
                     init_s = s->init ? gen_expr(s->init.get()) : "{}";
                 }
-                line(kw + t + " " + s->name + " = " + init_s + ";");
+                line(kw + t + " " + cpp_name(s->name) + " = " + init_s + ";");
             } else if (s->init && s->init->kind == Expr::ListLit) {
                 // список без типа: выведем тип из первого элемента
                 std::string elem = "int64_t";
@@ -966,7 +996,7 @@ void CodeGen::gen_stmt(Stmt* s) {
                     else
                         elem = "decltype(" + gen_expr(f) + ")";
                 }
-                line(kw + "std::vector<" + elem + "> " + s->name + " = " +
+                line(kw + "std::vector<" + elem + "> " + cpp_name(s->name) + " = " +
                      gen_expr(s->init.get()) + ";");
             } else if (s->init && s->init->kind == Expr::MapLit &&
                        s->init->kids.size() >= 2) {
@@ -980,12 +1010,12 @@ void CodeGen::gen_stmt(Stmt* s) {
                 };
                 line(kw + "std::unordered_map<" +
                      kind_cxx(s->init->kids[0].get()) + ", " +
-                     kind_cxx(s->init->kids[1].get()) + "> " + s->name + " = " +
+                     kind_cxx(s->init->kids[1].get()) + "> " + cpp_name(s->name) + " = " +
                      gen_expr(s->init.get()) + ";");
             } else if (s->init && s->init->kind == Expr::Comprehension) {
-                line(kw + "auto " + s->name + " = " + gen_expr(s->init.get()) + ";");
+                line(kw + "auto " + cpp_name(s->name) + " = " + gen_expr(s->init.get()) + ";");
             } else {
-                line(kw + "auto " + s->name + " = " +
+                line(kw + "auto " + cpp_name(s->name) + " = " +
                      (s->init ? gen_expr(s->init.get()) : "0") + ";");
             }
             break;
@@ -1087,13 +1117,13 @@ std::string CodeGen::fn_signature(Stmt* s) {
     std::vector<std::string> params;
     for (const auto& p : s->params) {
         std::string pt = p.type ? type_str(p.type.get()) : "auto";
-        params.push_back(pt + " " + p.name);
+        params.push_back(pt + " " + cpp_name(p.name));
         if (p.type && p.type->kind == TypeExpr::Map)
             map_vars_[p.name] = type_str(p.type->elem.get()) + '\x1F' +
                                 type_str(p.type->val.get());
     }
     std::string ret = s->ret ? type_str(s->ret.get()) : "void";
-    return ret + " " + s->name + "(" + join_comma(params) + ")";
+    return ret + " " + cpp_name(s->name) + "(" + join_comma(params) + ")";
 }
 
 // Печать одной функции верхнего уровня.
