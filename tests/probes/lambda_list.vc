@@ -1,0 +1,8 @@
+app_entry {
+    let fs: list<fn(u32) -> u32> = [
+        fn(x: u32) -> u32 { return x + 1; },
+        fn(x: u32) -> u32 { return x * 10; },
+    ];
+    print(fs[0](41));
+    print(fs[1](5));
+}

@@ -69,6 +69,7 @@ private:
     void trace_line(const Span& sp); // G-10: комментарий «// файл:строка»
 
     std::string type_str(const TypeExpr* t);
+    std::string fn_type_str_from_lambda(const Expr* e); // L-5: std::function<...>
     std::string gen_expr(const Expr* e);
     void gen_stmt(Stmt* s);
     void gen_body(const std::vector<std::unique_ptr<Stmt>>& body);
@@ -77,6 +78,7 @@ private:
     void emit_fn(Stmt* s);
     std::string fn_signature(Stmt* s); // G-3: сигнатура для прототипа
 
+    int fn_depth_ = 0; // L-5: глубина тел fn/лямбд (захват [=] можно не на уровне namespace)
     std::set<std::string> nodes_;         // имена node/isolate (не типы!)
     std::vector<std::string> iso_jobs_;   // kn_iso_body_N — потоки стартуют из main
 
@@ -103,6 +105,7 @@ private:
          need_str_methods_ = false, need_list_methods_ = false,
          need_map_at_ = false;
     bool need_thread_ = false;
+    bool need_functional_ = false; // L-5: std::function (лямбды)
     bool need_string_ = false, need_vector_ = false, need_array_ = false,
          need_map_ = false;
 

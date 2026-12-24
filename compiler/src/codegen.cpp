@@ -191,10 +191,18 @@ void CodeGen::scan_features(const Stmt* root) {
             case TypeExpr::Cell:
                 walk_type(t->elem.get());
                 break;
+            case TypeExpr::Fn: // L-5
+                need_functional_ = true;
+                if (freestanding_)
+                    forbid_fs("лямбды и типы функций (std::function) — нужна куча libstdc++", t->span);
+                for (const auto& pt : t->params) walk_type(pt.get());
+                walk_type(t->elem.get());
+                break;
             default: break;
         }
     };
 
+    std::function<void(const Stmt*)> walk_stmt; // объявлен раньше walk_expr (L-5)
     std::function<void(const Expr*)> walk_expr = [&](const Expr* e) {
         if (!e) return;
         if (e->kind == Expr::Str) {
@@ -222,6 +230,15 @@ void CodeGen::scan_features(const Stmt* root) {
         if (e->kind == Expr::MapLit && freestanding_) {
             forbid_fs("словарь-литерал (map<K, V>) — своя куча в CtOs появится "
                       "отдельно", e->span);
+        }
+        if (e->kind == Expr::Lambda) { // L-5: тело — обычные инструкции
+            need_functional_ = true;
+            if (freestanding_)
+                forbid_fs("лямбды и типы функций (std::function) — нужна куча libstdc++", e->span);
+            for (const auto& pr : e->params) walk_type(pr.type.get());
+            walk_type(e->ret_type.get());
+            for (const auto& bs : e->body) walk_stmt(bs.get());
+            return;
         }
         if (e->kind == Expr::Call && !e->kids.empty() &&
             e->kids[0]) {
@@ -331,7 +348,7 @@ void CodeGen::scan_features(const Stmt* root) {
         for (const auto& k : e->kids) walk_expr(k.get());
     };
 
-    std::function<void(const Stmt*)> walk_stmt = [&](const Stmt* s) {
+    walk_stmt = [&](const Stmt* s) {
         if (!s) return;
         walk_type(s->type.get());
         walk_type(s->ret.get());
@@ -512,6 +529,7 @@ T kn_pow_int(const T& base, int64_t exp) {
     if (need_string_) os_ << "#include <string>\n";
     if (need_vector_) os_ << "#include <vector>\n";
     if (need_array_) os_ << "#include <array>\n";
+    if (need_functional_) os_ << "#include <functional>\n"; // L-5
     if (need_map_) os_ << "#include <unordered_map>\n";
     if (need_thread_) os_ << "#include <thread>\n";
     if (need_exit_ || need_panic_) os_ << "#include <cstdlib>\n";
@@ -872,8 +890,32 @@ std::string CodeGen::type_str(const TypeExpr* t) {
         case TypeExpr::Array:
             return "std::array<" + type_str(t->elem.get()) + ", " +
                    std::to_string(t->array_len) + ">";
+        case TypeExpr::Fn: { // L-5
+            if (freestanding_) {
+                saw_error_ = true;
+                dg_.error("K3001",
+                          "тип функции (fn(...)) недоступен в freestanding: "
+                          "нужен std::function из libstdc++",
+                          t->span)
+                    .hint("в обычном билде лямбды работают; freestanding пока без кучи")
+                    .emit();
+                return "void";
+            }
+            std::vector<std::string> pp;
+            for (const auto& pt : t->params) pp.push_back(type_str(pt.get()));
+            std::string ret = t->elem ? type_str(t->elem.get()) : "void";
+            return "std::function<" + ret + "(" + join_comma(pp) + ")>";
+        }
     }
     return "auto";
+}
+
+// L-5: std::function<...> по сигнатуре конкретной лямбды (для let без аннотации).
+std::string CodeGen::fn_type_str_from_lambda(const Expr* e) {
+    std::vector<std::string> pp;
+    for (const auto& p : e->params) pp.push_back(type_str(p.type.get()));
+    std::string ret = e->ret_type ? type_str(e->ret_type.get()) : "void";
+    return "std::function<" + ret + "(" + join_comma(pp) + ")>";
 }
 
 // ---------- выражения ----------
@@ -927,12 +969,63 @@ std::string CodeGen::gen_expr(const Expr* e) {
             return "(" + gen_expr(e->kids[0].get()) + " " + op + " " +
                    gen_expr(e->kids[1].get()) + ")";
         }
+        case Expr::Lambda: {
+            // L-5: C++-лямбда с захватом по значению [=] — снимок локальных
+            // на момент создания (семантика зеркалит запрет K2025).
+            std::vector<std::string> params;
+            for (const auto& p : e->params)
+                params.push_back(type_str(p.type.get()) + " " +
+                                 cpp_name(p.name));
+            std::string ret = e->ret_type ? type_str(e->ret_type.get())
+                                          : "void";
+            // Снимок map_vars_/entry_vars_: свои map-параметры поверх,
+            // после тела — восстановление (как emit_fn, только локально).
+            auto saved_maps = map_vars_;
+            auto saved_entry = entry_vars_;
+            for (const auto& p : e->params)
+                if (p.type && p.type->kind == TypeExpr::Map)
+                    map_vars_[p.name] = type_str(p.type->elem.get()) + '\x1F' +
+                                        type_str(p.type->val.get());
+            // C++20: capture-default запрещён на уровне namespace —
+            // глобальной лямбде '[]' (глобали она и так видит), внутри тел — '[=]'.
+            std::string cap = fn_depth_ > 0 ? "[=]" : "[]";
+            std::ostringstream ss;
+            std::streambuf* old_buf = os_.rdbuf(ss.rdbuf());
+            int saved_ind = ind_;
+            ind_ = 0;
+            fn_depth_++;
+            gen_body(e->body);
+            fn_depth_--;
+            ind_ = saved_ind;
+            os_.rdbuf(old_buf);
+            map_vars_ = saved_maps;
+            entry_vars_ = saved_entry;
+            return cap + "(" + join_comma(params) + ") -> " + ret +
+                   " {\n" + ss.str() + "}";
+        }
         case Expr::Call: {
             const Expr* callee = e->kids[0].get();
             if (!callee) return "";
+            // L-5: вызываемое значение с Fn-типом (fs[i], h.f) — прямой вызов,
+            // не метод и не системный вызов.
+            if (e->callee_is_fn) {
+                std::vector<std::string> fargs;
+                for (size_t i = 1; i < e->kids.size(); ++i)
+                    fargs.push_back(gen_expr(e->kids[i].get()));
+                return gen_expr(callee) + "(" + join_comma(fargs) + ")";
+            }
 
             // Встроенные функции языка -> рантайм kn::.
             if (callee->kind == Expr::Ident) {
+                // L-5: вызов переменной-лямбды — прямой, без builtin-имён:
+                // затенённая переменная 'print' обязана вызываться как своя.
+                if (e->callee_is_var) {
+                    std::vector<std::string> vargs;
+                    for (size_t i = 1; i < e->kids.size(); ++i)
+                        vargs.push_back(gen_expr(e->kids[i].get()));
+                    return cpp_name(callee->text) + "(" +
+                           join_comma(vargs) + ")";
+                }
                 if (callee->text == "print") {
                     std::vector<std::string> args;
                     for (size_t i = 1; i < e->kids.size(); ++i)
@@ -1521,6 +1614,8 @@ void CodeGen::gen_stmt(Stmt* s) {
                     if (f->kind == Expr::Str) elem = "std::string";
                     else if (f->kind == Expr::Bool) elem = "bool";
                     else if (f->kind == Expr::Num) elem = "int64_t";
+                    else if (f->kind == Expr::Lambda)
+                        elem = fn_type_str_from_lambda(f); // L-5
                     else
                         elem = "decltype(" + gen_expr(f) + ")";
                 }
@@ -1540,6 +1635,9 @@ void CodeGen::gen_stmt(Stmt* s) {
                      kind_cxx(s->init->kids[0].get()) + ", " +
                      kind_cxx(s->init->kids[1].get()) + "> " + cpp_name(s->name) + " = " +
                      gen_expr(s->init.get()) + ";");
+            } else if (s->init && s->init->kind == Expr::Lambda) {
+                line(kw + fn_type_str_from_lambda(s->init.get()) + " " +
+                     cpp_name(s->name) + " = " + gen_expr(s->init.get()) + ";");
             } else if (s->init && s->init->kind == Expr::Comprehension) {
                 line(kw + "auto " + cpp_name(s->name) + " = " + gen_expr(s->init.get()) + ";");
             } else {
@@ -1705,7 +1803,9 @@ void CodeGen::emit_fn(Stmt* s) {
     trace_line(s->span);
     line(fn_signature(s) + " {");
     ind_++;
+    fn_depth_++;
     if (s->block) gen_body(s->block->body);
+    fn_depth_--;
     ind_--;
     line("}");
 }
@@ -1844,8 +1944,10 @@ void CodeGen::define_entry(Stmt* root) {
         line("int main() {");
     }
     ind_++;
+    fn_depth_++;
     if (need_args_) line("kn::set_program_args(argc, argv);");
     if (entry->block) gen_body(entry->block->body);
+    fn_depth_--;
     // приложение не завершается раньше своих задач
     for (const auto& job : iso_jobs_) {
         line(job + "_t.join();");

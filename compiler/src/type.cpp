@@ -115,6 +115,13 @@ TypePtr resolve_type(const TypeExpr* t) {
             return type_map(resolve_type(t->elem.get()), resolve_type(t->val.get()));
         case TypeExpr::Array:
             return type_array(resolve_type(t->elem.get()), t->array_len);
+        case TypeExpr::Fn: { // L-5: fn(T...) [-> R], без '->' — void
+            std::vector<TypePtr> params;
+            for (const auto& pt : t->params)
+                params.push_back(resolve_type(pt.get()));
+            return type_fn(params,
+                           t->elem ? resolve_type(t->elem.get()) : type_void());
+        }
     }
     return type_unknown();
 }

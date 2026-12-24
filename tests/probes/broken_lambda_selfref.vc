@@ -1,0 +1,4 @@
+app_entry {
+    let f = fn(n: u32) -> u32 { return f(n); };
+    print(f(1));
+}

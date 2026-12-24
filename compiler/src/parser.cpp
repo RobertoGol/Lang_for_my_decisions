@@ -9,6 +9,9 @@
 
 namespace kinii {
 
+// Тело лямбды (Expr::body) — Stmt; здесь, после ast.h, тип уже полный.
+Expr::~Expr() = default;
+
 namespace {
 
 // Расстояние Левенштейна — для подсказок «возможно, вы имели в виду ...».
@@ -230,6 +233,21 @@ private:
                        "let map<string, u32> цены = [\"хлеб\": 50];");
                 ty->val = parse_type();   // значение
                 expect_gt( "'>' закрывающий map<K, V>");
+                break;
+            }
+
+            case Tok::KwFn: {
+                // L-5: тип функции fn(T1, T2) -> R (без '->' — void).
+                advance();
+                ty->kind = TypeExpr::Fn;
+                expect(Tok::LParen, "'(' в типе функции", "fn(u32) -> u32");
+                if (!check(Tok::RParen)) {
+                    do {
+                        ty->params.push_back(parse_type());
+                    } while (match(Tok::Comma));
+                }
+                expect(Tok::RParen, "')' в типе функции");
+                if (match(Tok::Arrow)) ty->elem = parse_type();
                 break;
             }
 
@@ -757,7 +775,10 @@ private:
                 st->span = span_loc(st->span.begin, prev_end());
                 return st;
             }
-            case Tok::KwFn: return parse_fn();
+            case Tok::KwFn:
+                // 'fn(' без имени — лямбда-выражение, не объявление (L-5).
+                if (peek(1).type == Tok::LParen) return parse_expr_stmt();
+                return parse_fn();
             case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
             case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
             case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
@@ -1145,9 +1166,40 @@ private:
         return e;
     }
 
+    // Лямбда (L-5): fn '(' параметры с типами ')' ['->' тип] '{' тело '}'.
+    // Синтаксис зеркалит объявление функции, только без имени.
+    ExprP parse_lambda() {
+        const Token& kw = advance(); // fn
+        auto e = std::make_unique<Expr>(Expr::Lambda);
+        e->span.begin = kw.begin;
+        expect(Tok::LParen, "'(' после 'fn' в лямбде",
+               "fn(x: u32) -> u32 { return x; }");
+        if (!check(Tok::RParen)) {
+            do {
+                const Token& pn = expect(Tok::Ident, "имя параметра лямбды");
+                expect(Tok::Colon,
+                       "':' после имени параметра лямбды (тип обязателен, как у функции)",
+                       "fn(x: u32) -> u32 { return x; }");
+                Param p;
+                p.name = pn.text;
+                p.span = span_of(pn);
+                p.type = parse_type();
+                e->params.push_back(std::move(p));
+            } while (match(Tok::Comma));
+        }
+        expect(Tok::RParen, "')' после параметров лямбды");
+        if (match(Tok::Arrow)) e->ret_type = parse_type();
+        auto blk = parse_block();
+        if (blk) e->body = std::move(blk->body);
+        e->span = span_loc(e->span.begin, prev_end());
+        return e;
+    }
+
     ExprP parse_primary() {
         const Token& t = peek();
         switch (t.type) {
+            case Tok::KwFn:
+                return parse_lambda();
             case Tok::Number: {
                 advance();
                 auto e = std::make_unique<Expr>(Expr::Num);

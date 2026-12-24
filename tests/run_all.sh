@@ -112,6 +112,8 @@ diag_expect broken_signed_overflow K2005 1
 diag_expect broken_char_literal K0012 1
 diag_expect broken_async K1018 1
 diag_expect broken_string_method K3001 1
+diag_expect broken_lambda_capture K2025 1
+diag_expect broken_lambda_selfref K2025 1
 
 # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
 build_expect() { # файл код

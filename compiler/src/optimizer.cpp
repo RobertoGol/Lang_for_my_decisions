@@ -115,6 +115,8 @@ bool is_pure(const Expr* e) {
 
 // ---------- сбор прочитанных имён ----------
 
+void collect_stmt_reads(Stmt* s, std::set<std::string>& out);
+
 void collect_expr_reads(Expr* e, std::set<std::string>& out) {
     if (!e) return;
     if (e->kind == Expr::Ident) {
@@ -131,6 +133,12 @@ void collect_expr_reads(Expr* e, std::set<std::string>& out) {
         // цель записи сама по себе не чтение, но base у p.x/map[i] — чтение
         if (!e->kids.empty() && e->kids[0] && e->kids[0]->kind != Expr::Ident)
             collect_expr_reads(e->kids[0].get(), out);
+        return;
+    }
+    if (e->kind == Expr::Lambda) {
+        // L-5: чтения захваченных переменных внутри тела — чтения и здесь,
+        // иначе оптимизатор удалит захваченный let как мёртвый.
+        for (const auto& bs : e->body) collect_stmt_reads(bs.get(), out);
         return;
     }
     for (const auto& k : e->kids) collect_expr_reads(k.get(), out);

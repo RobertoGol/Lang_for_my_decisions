@@ -162,6 +162,10 @@ private:
     };
     FnCtx fn_ctx_{};
     bool in_fn_ = false;
+    // L-5: граница лямбды — индекс скоупа её параметров в scopes_.
+    // Переменные из скоупов мельче (локальные окружающие) захвачены снимком.
+    int lambda_boundary_ = 0;
+    std::string init_lambda_name_; // имя переменной, инициализатор которой идём
     int fn_nest_ = 0; // G-9: глубина тел fn/app_entry (вложенный FnDecl — K2024)
     bool collect_only_ = false; // фаза сбора T-7: без тел
     bool seeded_ = false;       // корневой скоуп посеян из фазы сбора (T-7)
@@ -244,6 +248,26 @@ private:
                   e->span)
             .hint("условия в KINII — только bool: if (x > 0), if (flag)")
             .emit();
+    }
+
+    // L-5: присваивание захваченной локальной переменной внутри лямбды —
+    // K2025. Захвачен снимок по значению: запись в копию снаружи невидима,
+    // а в C++ это ещё и ошибка — честнее запретить на уровне языка.
+    // Глобали (индекс скоупа 0) и свои параметры/локальные — можно.
+    void check_lambda_capture(const std::string& name, const Span& sp) {
+        if (lambda_boundary_ <= 0) return;
+        int idx = -1;
+        for (int i = (int)scopes_.size() - 1; i >= 0; --i)
+            if (scopes_[i]->syms.count(name)) { idx = i; break; }
+        if (idx > 0 && idx < lambda_boundary_) {
+            dg_.error("K2025",
+                      "нельзя присваивать захваченной переменной '" + name +
+                          "' внутри лямбды: захват — снимок по значению",
+                      sp)
+                .hint("лямбда читает копию значения на момент создания; "
+                      "изменяемое состояние — параметры или глобальная переменная")
+                .emit();
+        }
     }
 
     // Регистрация объявлений (T-7): одни хелперы работают и в фазе сбора
@@ -384,6 +408,19 @@ private:
     }
 
     void reference(const std::string& name, const Span& sp) {
+        // L-5: лямбда не ссылается на переменную, которой инициализируется
+        // (захват по значению: копия ещё не существует — честный запрет).
+        if (lambda_boundary_ > 0 && !init_lambda_name_.empty() &&
+            name == init_lambda_name_) {
+            dg_.error("K2025",
+                      "лямбда ссылается на переменную '" + name +
+                          "', которой сама инициализируется: рекурсия через "
+                          "переменную-лямбду пока не поддерживается",
+                      sp)
+                .hint("объявите обычную функцию fn — рекурсия ей доступна")
+                .emit();
+            return;
+        }
         if (cur()->find(name)) return;
         if (is_known_root(name)) return;
 
@@ -574,6 +611,11 @@ private:
                         return expr_type_of(e->kids[1].get()); // S-7: тип первого аргумента
                     return type_unknown();
                 }
+                // L-5: вызываемое значение с Fn-типом (fs[i], h.f) — его возврат.
+                {
+                    TypePtr ct = expr_type_of(callee);
+                    if (ct->kind == Type::Fn && ct->fn_ret) return ct->fn_ret;
+                }
                 if (const SysSig* sig = find_sys_sig(dotted_path(callee)))
                     return sig->ret ? sig->ret : type_void();
                 // S-3/S-4/S-5: возвраты методов строк/списков/словарей по типу базы.
@@ -601,6 +643,14 @@ private:
                     }
                 }
                 return type_unknown();
+            }
+            case Expr::Lambda: {
+                std::vector<TypePtr> params;
+                for (const auto& pr : e->params)
+                    params.push_back(resolve_type(pr.type.get()));
+                return type_fn(params, e->ret_type
+                                           ? resolve_type(e->ret_type.get())
+                                           : type_void());
             }
             case Expr::Index: {
                 if (e->kids.empty()) return type_unknown();
@@ -686,7 +736,10 @@ private:
                 declare(s);
 
                 if (st->init) {
+                    std::string saved_init_name = init_lambda_name_;
+                    init_lambda_name_ = st->name;
                     walk_expr(st->init.get());
+                    init_lambda_name_ = saved_init_name;
                     const TypePtr init_t = expr_type_of(st->init.get());
 
                     if (!declared) {
@@ -1115,6 +1168,7 @@ private:
                     // не читался — теперь честная K2004.
                     const Symbol* sym = cur()->find(dst->text);
                     if (!sym) sym = find_global(dst->text);
+                    if (sym) check_lambda_capture(dst->text, dst->span);
                     if (sym && sym->is_const) {
                         auto b = dg_.error(
                             "K2004",
@@ -1138,6 +1192,7 @@ private:
                     // записываемое — под V. Информацию о K/V несёт тип символа.
                     const Symbol* base = cur()->find(dst->kids[0]->text);
                     if (!base) base = find_global(dst->kids[0]->text);
+                    if (base) check_lambda_capture(dst->kids[0]->text, dst->kids[0]->span);
                     if (base && base->is_const) {
                         // Честная K2004 и для индексной записи в константу (T-10.2).
                         auto b = dg_.error(
@@ -1165,6 +1220,7 @@ private:
                         dst->kids[0]->kind == Expr::Ident) {
                         const Symbol* base = cur()->find(dst->kids[0]->text);
                         if (!base) base = find_global(dst->kids[0]->text);
+                        if (base) check_lambda_capture(dst->kids[0]->text, dst->kids[0]->span);
                         if (base && base->is_const) {
                             auto b = dg_.error(
                                 "K2004",
@@ -1188,13 +1244,87 @@ private:
                     const_cast<Expr*>(dst)->map_read_checked = false;
                 break;
             }
+            case Expr::Lambda: {
+                // L-5: своя область параметров, свой контекст возврата.
+                // fn_nest_ не трогаем: лямбда — не FnDecl (K2024 не про неё),
+                // а вот return внутри принадлежит лямбде, не внешней fn.
+                push_scope();
+                for (const auto& pr : e->params) {
+                    Symbol ps;
+                    ps.kind = Symbol::Param;
+                    ps.name = pr.name;
+                    ps.type = resolve_type(pr.type.get());
+                    ps.file = fid_;
+                    ps.span = pr.span;
+                    declare(ps);
+                }
+                FnCtx saved_ctx = fn_ctx_;
+                bool saved_in_fn = in_fn_;
+                fn_ctx_.name = "<лямбда>";
+                fn_ctx_.ret = e->ret_type ? resolve_type(e->ret_type.get())
+                                          : type_void();
+                fn_ctx_.decl_span = e->span;
+                fn_ctx_.has_value_return = false;
+                in_fn_ = true;
+                int saved_loops = loops_;
+                loops_ = 0;
+                int saved_boundary = lambda_boundary_;
+                lambda_boundary_ = (int)scopes_.size() - 1;
+                for (const auto& bs : e->body) walk_stmt(bs.get());
+                // T-4.1 для лямбды с объявленным возвратом — та же K2015.
+                if (e->ret_type && !list_guarantees_return(e->body)) {
+                    dg_.error("K2015",
+                              "лямбда объявлена с возвратом '" +
+                                  type_to_text(fn_ctx_.ret.get()) +
+                                  "', но не все пути возвращают значение",
+                              e->span)
+                        .hint("добавьте return в конец тела или ветку else с return")
+                        .emit();
+                }
+                lambda_boundary_ = saved_boundary;
+                loops_ = saved_loops;
+                fn_ctx_ = saved_ctx;
+                in_fn_ = saved_in_fn;
+                pop_scope();
+                break;
+            }
             case Expr::Call: {
                 walk_expr(e->kids[0].get());
                 const Expr* callee = e->kids[0].get();
                 if (callee->kind == Expr::Ident) {
                     const Symbol* s = cur()->find(callee->text);
                     if (!s) s = find_global(callee->text);
-                    if (s && s->kind == Symbol::Fn && s->type &&
+                    // L-5: переменная с Fn-типом (лямбда) вызывается по типу,
+                    // а не по имени: builtin-имена (print/len/...) затеняются.
+                    bool var_call = false;
+                    if (s && s->kind != Symbol::Fn && s->type &&
+                        s->type->kind == Type::Fn &&
+                        (s->file == fid_ || is_imported(s->file) ||
+                         res_.project_wide)) {
+                        var_call = true;
+                        const_cast<Expr*>(e)->callee_is_var = true;
+                        const size_t nargs = e->kids.size() - 1;
+                        const auto& params = s->type->fn_params;
+                        if (nargs != params.size()) {
+                            auto b = dg_.error(
+                                "K2006",
+                                "лямбда в переменной '" + callee->text +
+                                    "' принимает " +
+                                    std::to_string(params.size()) +
+                                    " аргумент(ов), передано " +
+                                    std::to_string(nargs),
+                                e->span);
+                            if (s->span.begin.line) b.label(s->span, "объявлена здесь");
+                            b.hint("сверьтесь со списком параметров лямбды в её объявлении");
+                            b.emit();
+                        } else {
+                            for (size_t i = 0; i < nargs; ++i)
+                                check_expr_assignable(params[i].get(),
+                                                      e->kids[i + 1].get(),
+                                                      e->kids[i + 1]->span);
+                        }
+                    }
+                    if (!var_call && s && s->kind == Symbol::Fn && s->type &&
                         s->type->kind == Type::Fn &&
                         (s->file == fid_ || is_imported(s->file) || res_.project_wide)) {
                         const size_t nargs = e->kids.size() - 1;
@@ -1221,7 +1351,7 @@ private:
                         }
                     }
                     // len(x): x обязан быть строкой/списком/словарём, не числом.
-                    if (callee->text == "len" && e->kids.size() == 2) {
+                    if (!var_call && callee->text == "len" && e->kids.size() == 2) {
                         TypePtr at = expr_type_of(e->kids[1].get());
                         if (at->kind == Type::Int || at->kind == Type::Bool) {
                             dg_.error("K2003",
@@ -1235,7 +1365,12 @@ private:
                     // T-13.2: имя разрешилось не в функцию (переменная тенью
                     // перекрыла fn) — вызов невозможен. Тень как значение
                     // легальна; вызываемость — нет.
-                    if (s && s->kind != Symbol::Fn && s->kind != Symbol::Builtin) {
+                    // L-5: самоссылка уже получила K2025 в reference() —
+                    // второй K2023 поверх был бы каскадом.
+                    if (s && s->kind != Symbol::Fn && s->kind != Symbol::Builtin &&
+                        !(s->type && s->type->kind == Type::Fn) &&
+                        !(lambda_boundary_ > 0 && !init_lambda_name_.empty() &&
+                          callee->text == init_lambda_name_)) {
                         const char* what = "не функцию";
                         switch (s->kind) {
                             case Symbol::Var: what = "переменную"; break;
@@ -1254,6 +1389,31 @@ private:
                         if (s->span.begin.line) b.label(s->span, "объявлено здесь");
                         b.hint("если нужна функция с тем же именем — переименуйте переменную");
                         b.emit();
+                    }
+                }
+                // L-5: вызываемое значение с Fn-типом не по Ident (элемент
+                // списка, поле структуры) — те же честные K2006/K2003.
+                if (callee->kind != Expr::Ident) {
+                    TypePtr ct = expr_type_of(callee);
+                    if (ct->kind == Type::Fn && ct->fn_ret) {
+                        const_cast<Expr*>(e)->callee_is_fn = true;
+                        const size_t nargs = e->kids.size() - 1;
+                        if (nargs != ct->fn_params.size()) {
+                            dg_.error("K2006",
+                                      "вызываемая лямбда принимает " +
+                                          std::to_string(ct->fn_params.size()) +
+                                          " аргумент(ов), передано " +
+                                          std::to_string(nargs),
+                                      e->span)
+                                .hint("сверьтесь с сигнатурой: " +
+                                      type_to_text(ct.get()))
+                                .emit();
+                        } else {
+                            for (size_t i = 0; i < nargs; ++i)
+                                check_expr_assignable(ct->fn_params[i].get(),
+                                                      e->kids[i + 1].get(),
+                                                      e->kids[i + 1]->span);
+                        }
                     }
                 }
                 // Системные вызовы бэкенда: проверяем число аргументов честно.
