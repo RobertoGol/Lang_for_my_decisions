@@ -133,6 +133,35 @@ try {
     DiagExpect 'broken_channel_type' 'K2003' 1
     DiagExpect 'broken_channel_copy' 'K2003' 1
 
+    # N-1.2: freestanding Windows (kernel32) — fs_demo/fs_rnd печатают и выходят честно
+    if (Want 'fs_demo') {
+        $fsExe = Join-Path $WORK 'fs_demo.exe'
+        & $KINIC build 'examples/fs_demo.vc' --freestanding -o $fsExe | Out-Null
+        if ($LASTEXITCODE -ne 0) { Bad 'fs_demo (freestanding-сборка упала)' }
+        else {
+            $got = ((& $fsExe | Out-String) -replace "`r`n", "`n").Trim()
+            if ($got -eq "333`n43`n444`n1`n44") { Ok 'fs_demo (freestanding win)' }
+            else { Bad "fs_demo (вывод разошёлся: '$got')" }
+        }
+    }
+    if (Want 'fs_rnd_demo') {
+        $fsExe = Join-Path $WORK 'fs_rnd_demo.exe'
+        & $KINIC build 'examples/fs_rnd_demo.vc' --freestanding -o $fsExe | Out-Null
+        if ($LASTEXITCODE -ne 0) { Bad 'fs_rnd_demo (freestanding-сборка упала)' }
+        else {
+            $got = (& $fsExe | Out-String)
+            $ec = $LASTEXITCODE
+            if ($ec -eq 44 -and $got -match '1111' -and $got -match '2222') { Ok 'fs_rnd_demo (freestanding win, exit 44)' }
+            else { Bad "fs_rnd_demo (ждали exit 44 и маркеры, exit=$ec)" }
+        }
+    }
+    # N-2.2: словарь в freestanding — честный K3001 на build под флагом
+    if (Want 'broken_fs_map') {
+        $out = (& $KINIC build 'examples/broken_fs_map.vc' --freestanding -o (Join-Path $WORK 'broken_fs_map.exe') 2>&1 | Out-String)
+        if ($LASTEXITCODE -ne 0 -and $out -match 'K3001') { Ok 'broken_fs_map (негатив K3001)' }
+        else { Bad "broken_fs_map (ждали отказ K3001, exit=$LASTEXITCODE)" }
+    }
+
     # M-2.3: ctos-bc — золотой байтовый вектор bootlog-минимума (байт-в-байт)
     if (Want 'bootlog_bc') {
         $outCtos = Join-Path $WORK 'bootlog_bc.ctos'

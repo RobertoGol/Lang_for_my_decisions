@@ -1,0 +1,7 @@
+//---- [LOGIC] ----/
+// freestanding-позитив (N-3): список на bump-куче живой.
+
+app_entry {
+    let list<string> items = ["a"];
+    print(1);
+}

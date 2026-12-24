@@ -161,20 +161,36 @@ void CodeGen::scan_features(const Stmt* root) {
             .emit();
     };
 
+    // N-3: глобали fs инициализируются в BSS без CRT — kn::string/vector
+    // с инициализаторами там молча пустые; честно запрещаем именно их.
+    if (freestanding_) {
+        for (const auto& stp : root->body) {
+            const Stmt* gs = stp.get();
+            if (gs && (gs->kind == Stmt::Let || gs->kind == Stmt::Const) &&
+                gs->init &&
+                (gs->init->kind == Expr::ListLit || gs->init->kind == Expr::Str))
+                forbid_fs("глобальный инициализатор-строка/список: в freestanding "
+                          "нет CRT-инициализации — создайте значение в app_entry",
+                          gs->span);
+        }
+    }
+
     std::function<void(const TypeExpr*)> walk_type = [&](const TypeExpr* t) {
         if (!t) return;
         switch (t->kind) {
             case TypeExpr::Named:
+                if (t->name == "f32" || t->name == "f64") {
+                    if (freestanding_)
+                        forbid_fs("плавающая точка (" + t->name + ") — в freestanding v1 нет FPU-математики", t->span);
+                }
                 if (t->name == "string") {
                     need_string_ = true;
-                    if (freestanding_)
-                        forbid_fs("строки (string)", t->span);
+                    need_panic_ = true; // N-3: bump-куча паникует при переполнении
                 }
                 break;
             case TypeExpr::List:
                 need_vector_ = true;
-                if (freestanding_)
-                    forbid_fs("динамические списки (list<T>)", t->span);
+                need_panic_ = true; // N-3: bump-куча
                 walk_type(t->elem.get());
                 break;
             case TypeExpr::Map:
@@ -213,13 +229,12 @@ void CodeGen::scan_features(const Stmt* root) {
     std::function<void(const Expr*)> walk_expr = [&](const Expr* e) {
         if (!e) return;
         if (e->kind == Expr::Str) {
-            need_string_ = true;
-            // литеральная строка честно тоже в запрет: тип выводится в string
-            // (std::string тянет кучу CRT). Печать чисел ограничена честно.
-            if (freestanding_)
-                forbid_fs("строка (литерал и переменная string) — своя куча "
-                          "в CtOs появится отдельно", e->span);
+            need_string_ = true; // N-3: kn::string на bump-куче
+            need_panic_ = true;
         }
+        if (e->kind == Expr::Num && freestanding_ &&
+            e->text.find('.') != std::string::npos)
+            forbid_fs("плавающая точка (литерал " + e->text + ")", e->span);
         if (e->kind == Expr::Index && e->map_read_checked) {
             need_map_at_ = true;  // S-5.2: kn::map_at + panic + text_of(ключ)
             need_panic_ = true;
@@ -228,10 +243,7 @@ void CodeGen::scan_features(const Stmt* root) {
         // G-1: литералы без явного типа тоже требуют заголовки в прелюдии.
         if (e->kind == Expr::ListLit || e->kind == Expr::Comprehension) {
             need_vector_ = true;
-            if (freestanding_ && e->kind == Expr::ListLit) {
-                forbid_fs("список-литерал (list<T>) — своя куча в CtOs появится "
-                          "отдельно", e->span);
-            }
+            if (freestanding_) need_panic_ = true; // N-3: bump
         }
         if (e->kind == Expr::MapLit) need_map_ = true;
         if (e->kind == Expr::MapLit && freestanding_) {
@@ -383,7 +395,46 @@ void CodeGen::begin() {
     os_ << "// Прелюдия подключает только то, что реально использовано: мёртвый код\n";
     os_ << "// и неиспользованные хедеры в бинарник не попадают.\n";
     if (freestanding_) {
+        if (fs_linux_) {
+            // N-4: Linux без libc — сырые syscall'ы x86_64, вход _start.
+            os_ << R"RT(#include <cstdint>
+#include <initializer_list>
+
+// freestanding Linux: без CRT и libc. Только syscall'ы ядра:
+// write(1) — печать, exit(60) — завершение, clock_gettime(228) — время,
+// nanosleep(35) — сон. Точка входа — _start ниже (нет CRT-инициализации).
+static inline long kn_sys3(long nr, long a, long b, long c) {
+    long ret;
+    __asm__ volatile ("syscall" : "=a"(ret)
+                      : "a"(nr), "D"(a), "S"(b), "d"(c)
+                      : "rcx", "r11", "memory");
+    return ret;
+}
+[[noreturn]] static inline void kn_sys_exit(int code) {
+    kn_sys3(60, code, 0, 0); // exit
+    __builtin_unreachable();
+}
+extern "C" int main(void);
+// asm-_start, а не C++: ядро при входе даёт rsp, кратный 16, а компилятор
+// для обычной функции ждёт rsp%16==8 — C++-обёртка ломала выравнивание
+// (movaps в main падали с SIGSEGV). and $-16 выравнивает перед call.
+__asm__(".global _start\n"
+        ".type _start,@function\n"
+        "_start:\n"
+        "\tand $-16, %rsp\n"
+        "\tcall main\n"
+        "\tmov %eax, %edi\n"
+        "\tmov $60, %eax\n"
+        "\tsyscall\n");
+
+namespace kn {
+inline void kn_write(const char* s, uint32_t n) {
+    kn_sys3(1, 1, (long)s, (long)n); // write(STDOUT_FILENO=1, ...)
+}
+)RT";
+        } else {
         os_ << R"RT(#include <cstdint>
+#include <initializer_list>
 
 // freestanding: только kernel32. Без CRT, без libstdc++, без <type_traits> —
 // печать честно на перегрузках, знак числа — runtime-проверкой (для
@@ -414,7 +465,10 @@ inline void kn_write(const char* s, uint32_t n) {
     uint32_t w = 0;
     WriteFile(std_out(), s, n, &w, nullptr);
 }
-inline void kn_lit(const char* s) {
+)RT";
+        }
+        // Общий хвост обоих flavour'ов: kn_lit/kn_num/kn_one/print.
+        os_ << R"RT(inline void kn_lit(const char* s) {
     uint32_t n = 0;
     while (s[n]) ++n;
     kn_write(s, n);
@@ -446,6 +500,290 @@ inline void kn_one(long v) { kn_num(v); }
 inline void kn_one(unsigned long v) { kn_num(v); }
 inline void kn_one(long long v) { kn_num(v); }
 inline void kn_one(unsigned long long v) { kn_num(v); }
+)RT";
+        // N-3: bump-куча + kn::string + kn::vector (freestanding v1).
+        if (need_string_ || need_vector_) {
+            os_ << R"RT(
+// bump-аллокатор: статическая куча kn_heap (64 КиБ), освобождения нет —
+// утечка при росте коллекций на этой модели осознанная и честная.
+static unsigned char kn_heap[65536];
+static unsigned long kn_heap_pos = 0;
+[[noreturn]] void panic_msg(const char* m); // определение — ниже по need_panic_
+inline void* kn_bump_alloc(unsigned long n, unsigned long align) {
+    unsigned long p = (kn_heap_pos + align - 1) & ~(align - 1);
+    if (p + n > sizeof(kn_heap))
+        panic_msg("freestanding: bump-куча исчерпана (64 КиБ)");
+    kn_heap_pos = p + n;
+    return kn_heap + p;
+}
+inline unsigned long kn_len_of(const char* s) {
+    unsigned long n = 0;
+    while (s && s[n]) ++n;
+    return n;
+}
+// kn::string: SSO до 15 символов; длинные — на bump-куче.
+// Нулевая (BSS) инициализация безопасна: ptr_==nullptr трактуется как SSO-буфер.
+struct string {
+    static constexpr unsigned long SSO = 15;
+    char buf_[16];
+    char* ptr_ = nullptr;
+    unsigned long size_ = 0;
+    char* raw() { return ptr_ ? ptr_ : buf_; }
+    const char* raw() const { return ptr_ ? ptr_ : buf_; }
+    string() { ptr_ = buf_; buf_[0] = 0; }
+    string(const char* s) { assign(s, kn_len_of(s)); }
+    string(const char* s, unsigned long n) { assign(s, n); }
+    string(const string& o) { assign(o.raw(), o.size_); }
+    string& operator=(const string& o) {
+        if (this != &o) assign(o.raw(), o.size_);
+        return *this;
+    }
+    string& operator=(const char* s) { assign(s, kn_len_of(s)); return *this; }
+    void assign(const char* s, unsigned long n) {
+        if (n > SSO) ptr_ = (char*)kn_bump_alloc(n + 1, 16);
+        else ptr_ = buf_;
+        for (unsigned long i = 0; i < n; ++i) ptr_[i] = s[i];
+        ptr_[n] = 0;
+        size_ = n;
+    }
+    unsigned long size() const { return size_; }
+    unsigned long length() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    const char* c_str() const { return raw(); }
+    const char* data() const { return raw(); }
+    char& operator[](unsigned long i) { return raw()[i]; }
+    char operator[](unsigned long i) const { return raw()[i]; }
+    char* begin() { return raw(); }
+    char* end() { return raw() + size_; }
+    const char* begin() const { return raw(); }
+    const char* end() const { return raw() + size_; }
+    void push_back(char c) {
+        if (!ptr_) ptr_ = buf_;
+        if (ptr_ == buf_ && size_ < SSO) {
+            ptr_[size_++] = c;
+            ptr_[size_] = 0;
+            return;
+        }
+        char* np = (char*)kn_bump_alloc(size_ + 2, 16);
+        for (unsigned long i = 0; i < size_; ++i) np[i] = ptr_[i];
+        np[size_] = c;
+        np[size_ + 1] = 0;
+        ptr_ = np;
+        ++size_;
+    }
+    void clear() { size_ = 0; raw()[0] = 0; }
+    string substr(unsigned long pos, unsigned long n) const {
+        if (pos > size_) return string();
+        if (pos + n > size_) n = size_ - pos;
+        return string(raw() + pos, n);
+    }
+    string& operator+=(char c) { push_back(c); return *this; }
+    string& operator+=(const char* s) {
+        for (unsigned long i = 0; s && s[i]; ++i) push_back(s[i]);
+        return *this;
+    }
+    string& operator+=(const string& o) {
+        for (unsigned long i = 0; i < o.size_; ++i) push_back(o.raw()[i]);
+        return *this;
+    }
+    bool starts_with(const char* s) const {
+        unsigned long n = kn_len_of(s);
+        if (n > size_) return false;
+        const char* r = raw();
+        for (unsigned long i = 0; i < n; ++i) if (r[i] != s[i]) return false;
+        return true;
+    }
+    bool starts_with(const string& o) const { return starts_with(o.raw()); }
+    bool ends_with(const char* s) const {
+        unsigned long n = kn_len_of(s);
+        if (n > size_) return false;
+        const char* r = raw() + (size_ - n);
+        for (unsigned long i = 0; i < n; ++i) if (r[i] != s[i]) return false;
+        return true;
+    }
+    bool ends_with(const string& o) const { return ends_with(o.raw()); }
+};
+inline bool operator==(const string& a, const string& b) {
+    if (a.size_ != b.size_) return false;
+    const char* x = a.raw();
+    const char* y = b.raw();
+    for (unsigned long i = 0; i < a.size_; ++i) if (x[i] != y[i]) return false;
+    return true;
+}
+inline bool operator!=(const string& a, const string& b) { return !(a == b); }
+inline bool operator==(const string& a, const char* b) { return a == string(b); }
+inline bool operator==(const char* a, const string& b) { return string(a) == b; }
+inline bool operator!=(const string& a, const char* b) { return !(a == b); }
+inline bool operator!=(const char* a, const string& b) { return !(a == b); }
+inline bool operator<(const string& a, const string& b) {
+    unsigned long n = a.size_ < b.size_ ? a.size_ : b.size_;
+    const char* x = a.raw();
+    const char* y = b.raw();
+    for (unsigned long i = 0; i < n; ++i) {
+        unsigned char cx = (unsigned char)x[i], cy = (unsigned char)y[i];
+        if (cx != cy) return cx < cy;
+    }
+    return a.size_ < b.size_;
+}
+inline string operator+(const string& a, const string& b) { string r(a); r += b; return r; }
+inline string operator+(const string& a, const char* b) { string r(a); r += b; return r; }
+inline string operator+(const char* a, const string& b) { string r(a); r += b; return r; }
+template <class T>
+struct vector {
+    T* data_ = nullptr;
+    unsigned long size_ = 0;
+    unsigned long cap_ = 0;
+    vector() = default;
+    vector(const vector& o) {
+        reserve(o.size_);
+        for (unsigned long i = 0; i < o.size_; ++i) push_back(o.data_[i]);
+    }
+    vector& operator=(const vector& o) {
+        if (this != &o) {
+            size_ = 0;
+            reserve(o.size_);
+            for (unsigned long i = 0; i < o.size_; ++i) push_back(o.data_[i]);
+        }
+        return *this;
+    }
+    vector(std::initializer_list<T> il) {
+        reserve((unsigned long)il.size());
+        for (const T& x : il) push_back(x);
+    }
+    void reserve(unsigned long n) {
+        if (n <= cap_) return;
+        T* nd = (T*)kn_bump_alloc(n * sizeof(T), alignof(T));
+        for (unsigned long i = 0; i < size_; ++i) nd[i] = data_[i];
+        data_ = nd;
+        cap_ = n;
+    }
+    void push_back(const T& v) {
+        if (size_ == cap_) reserve(cap_ ? cap_ * 2 : 4);
+        data_[size_++] = v;
+    }
+    void pop_back() { if (size_) --size_; }
+    T& back() { return data_[size_ - 1]; }
+    const T& back() const { return data_[size_ - 1]; }
+    void clear() { size_ = 0; }
+    unsigned long size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    T& operator[](unsigned long i) { return data_[i]; }
+    T operator[](unsigned long i) const { return data_[i]; }
+    T* begin() { return data_; }
+    T* end() { return data_ + size_; }
+    const T* begin() const { return data_; }
+    const T* end() const { return data_ + size_; }
+};
+template <class C>
+inline unsigned long len(const C& c) { return (unsigned long)c.size(); }
+inline string text_of(const string& v) { return v; }
+inline string text_of(const char* v) { return string(v); }
+inline string text_of(bool v) { return string(v ? "1" : "0"); }
+template <class T>
+inline string text_of(const T& v) {
+    char tmp[24];
+    int i = 0;
+    if (v < 0) {
+        tmp[i++] = '-';
+        unsigned long long u = (unsigned long long)(-(v + 1)) + 1;
+        do { tmp[i++] = char('0' + u % 10); u /= 10; } while (u);
+    } else {
+        unsigned long long u = (unsigned long long)v;
+        do { tmp[i++] = char('0' + u % 10); u /= 10; } while (u);
+    }
+    string r;
+    while (i) r.push_back(tmp[--i]);
+    return r;
+}
+template <class T>
+inline string to_string(const T& v) { return text_of(v); }
+inline void kn_one(const string& v) { kn_write(v.c_str(), (uint32_t)v.size()); }
+)RT";
+        }
+        if (need_str_methods_) {
+            os_ << R"RT(
+inline string str_trim(const string& s) {
+    unsigned long b = 0, e = s.size_;
+    auto sp = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
+    const char* r = s.raw();
+    while (b < e && sp(r[b])) ++b;
+    while (e > b && sp(r[e - 1])) --e;
+    return string(r + b, e - b);
+}
+inline bool contains(const string& s, const string& sub) {
+    if (sub.size_ == 0) return true;
+    if (sub.size_ > s.size_) return false;
+    const char* r = s.raw();
+    const char* q = sub.raw();
+    for (unsigned long i = 0; i + sub.size_ <= s.size_; ++i) {
+        bool m = true;
+        for (unsigned long j = 0; j < sub.size_; ++j)
+            if (r[i + j] != q[j]) { m = false; break; }
+        if (m) return true;
+    }
+    return false;
+}
+inline string str_replace(const string& s, const string& from, const string& to) {
+    if (from.empty()) return s;
+    string r;
+    const char* src = s.raw();
+    unsigned long i = 0;
+    while (i < s.size_) {
+        bool m = i + from.size_ <= s.size_;
+        for (unsigned long j = 0; m && j < from.size_; ++j)
+            if (src[i + j] != from.raw()[j]) m = false;
+        if (m) { r += to; i += from.size_; }
+        else r.push_back(src[i++]);
+    }
+    return r;
+}
+inline vector<string> str_split(const string& s, const string& sep) {
+    vector<string> out;
+    if (sep.empty()) { out.push_back(s); return out; }
+    const char* r = s.raw();
+    unsigned long start = 0, i = 0;
+    while (i + sep.size_ <= s.size_) {
+        bool m = true;
+        for (unsigned long j = 0; j < sep.size_; ++j)
+            if (r[i + j] != sep.raw()[j]) { m = false; break; }
+        if (m) {
+            out.push_back(string(r + start, i - start));
+            i += sep.size_;
+            start = i;
+        } else ++i;
+    }
+    out.push_back(string(r + start, s.size_ - start));
+    return out;
+}
+)RT";
+        }
+        if (need_list_methods_) {
+            os_ << R"RT(
+template <class T>
+inline bool contains(const vector<T>& v, const T& x) {
+    for (unsigned long i = 0; i < v.size_; ++i) if (v.data_[i] == x) return true;
+    return false;
+}
+inline string join_strings(const vector<string>& v, const string& sep) {
+    string r;
+    for (unsigned long i = 0; i < v.size_; ++i) {
+        if (i) r += sep;
+        r += v.data_[i];
+    }
+    return r;
+}
+template <class T>
+inline string join_strings(const vector<T>& v, const string& sep) {
+    string r;
+    for (unsigned long i = 0; i < v.size_; ++i) {
+        if (i) r += sep;
+        r += text_of(v.data_[i]);
+    }
+    return r;
+}
+)RT";
+        }
+        os_ << R"RT(
 // print печатает аргументы подряд и переводит строку (как всегда).
 template <class... A>
 void print(const A&... a) {
@@ -455,13 +793,31 @@ void print(const A&... a) {
 )RT";
         // freestanding: все замены — только kernel32, без libc/кучи.
         if (need_exit_) {
+            if (fs_linux_) {
+                os_ << R"RT([[noreturn]] inline void sys_exit(uint64_t code) {
+    kn_sys_exit((int)code);
+}
+)RT";
+            } else {
             os_ << R"RT([[noreturn]] inline void sys_exit(uint64_t code) {
     ExitProcess((uint32_t)code);
 }
 )RT";
+            }
         }
         if (need_panic_) {
             // freestanding: std::string нет — panic принимает const char*.
+            if (fs_linux_) {
+                os_ << R"RT([[noreturn]] inline void panic_msg(const char* m) {
+    kn_sys3(1, 2, (long)"panic: ", 7); // write(STDERR_FILENO=2, ...)
+    uint32_t len = 0;
+    while (m && m[len]) ++len;
+    kn_sys3(1, 2, (long)m, (long)len);
+    kn_sys3(1, 2, (long)"\n", 1);
+    kn_sys_exit(1);
+}
+)RT";
+            } else {
             os_ << R"RT([[noreturn]] inline void panic_msg(const char* m) {
     void* h = GetStdHandle(-12 /*STD_ERROR_HANDLE*/);
     uint32_t w = 0;
@@ -473,14 +829,33 @@ void print(const A&... a) {
     ExitProcess(1);
 }
 )RT";
+            }
         }
         if (need_sleep_) {
+            if (fs_linux_) {
+                os_ << R"RT(inline void sys_sleep(uint64_t ms) {
+    struct timespec_t { long tv_sec; long tv_nsec; };
+    timespec_t ts{(long)(ms / 1000), (long)((ms % 1000) * 1000000UL)};
+    kn_sys3(35, (long)&ts, 0, 0); // nanosleep
+}
+)RT";
+            } else {
             os_ << R"RT(inline void sys_sleep(uint64_t ms) {
     Sleep((uint32_t)ms);
 }
 )RT";
+            }
         }
         if (need_time_) {
+            if (fs_linux_) {
+                os_ << R"RT(inline uint64_t time_now_ms() {
+    struct timespec_t { long tv_sec; long tv_nsec; };
+    timespec_t ts{0, 0};
+    kn_sys3(228, 0, (long)&ts, 0); // clock_gettime(CLOCK_REALTIME=0, ...)
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+)RT";
+            } else {
             os_ << R"RT(inline uint64_t time_now_ms() {
     // FILETIME — 100-нс тики с 1601-01-01 UTC; сдвиг эпохи вычтен честно.
     uint64_t ft = 0;
@@ -488,8 +863,25 @@ void print(const A&... a) {
     return (ft - 116444736000000000ULL) / 10000;
 }
 )RT";
+            }
         }
         if (need_rnd_) {
+            if (fs_linux_) {
+                os_ << R"RT(inline uint64_t rnd_next(uint64_t limit) {
+    // xorshift64: сид — clock_gettime напрямую (time_now_ms может отсутствовать).
+    static uint64_t st = 0;
+    if (st == 0) {
+        struct timespec_t { long tv_sec; long tv_nsec; };
+        timespec_t ts{0, 0};
+        kn_sys3(228, 0, (long)&ts, 0);
+        st = ((uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec
+              ^ 0x9E3779B97F4A7C15ULL) | 0xB5297A4DC58B56F7ULL;
+    }
+    st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
+    return (uint64_t)(((unsigned __int128)st * limit) >> 64);
+}
+)RT";
+            } else {
             os_ << R"RT(inline uint64_t rnd_next(uint64_t limit) {
     // xorshift64 (Г. Марсалья): без libc и без <random>. Нулевое состояние
     // честно исключено (нули зациклены): сид — GetTickCount64, подмешанный
@@ -503,6 +895,7 @@ void print(const A&... a) {
     return (uint64_t)(((unsigned __int128)st * limit) >> 64);
 }
 )RT";
+            }
         }
         if (need_math_) {
             os_ << R"RT(template <class T>
@@ -527,6 +920,17 @@ T kn_pow_int(const T& base, int64_t exp) {
 )RT";
         }
         os_ << "} // namespace kn\n";
+        // N-3: алиасы — сгенерированный пользовательский код пишет std::string/vector.
+        if (need_string_)
+            os_ << "namespace std { using string = ::kn::string; }\n";
+        if (need_vector_)
+            os_ << "namespace std {\n"
+                   "template <class T> using vector = ::kn::vector<T>;\n"
+                   "template <class It> inline void sort(It b, It e) {\n"
+                   "    for (It i = b + 1; i < e; ++i) { auto v = *i; It j = i;\n"
+                   "        while (j > b && v < *(j - 1)) { *j = *(j - 1); --j; } *j = v; }\n"
+                   "}\n"
+                   "} // namespace std\n";
         return;
     }
     os_ << "#include <cstdint>\n";

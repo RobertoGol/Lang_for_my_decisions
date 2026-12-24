@@ -741,7 +741,10 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
     if (optimize) {
         std::ostringstream sink;
         kinii::CodeGen cg_pre(diags, sink);
-        if (freestanding) cg_pre.set_freestanding(true);
+        if (freestanding) {
+            cg_pre.set_freestanding(true);
+            cg_pre.set_freestanding_linux(target == Target::Linux); // N-4
+        }
         for (kinii::FileId fid : driver.order())
             cg_pre.scan_features(driver.ast_of(fid));
         cg_pre.begin();
@@ -828,8 +831,12 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
         kinii::CodeGen cg(diags, gen);
         if (freestanding) {
             cg.set_freestanding(true);
-            std::cout << "freestanding: только kernel32, без CRT/libstdc++; "
-                         "запрещённое честно пойдёт в K3001\n";
+            cg.set_freestanding_linux(target == Target::Linux); // N-4
+            std::cout << (target == Target::Linux
+                              ? "freestanding Linux: без CRT/libc, только syscall'ы ядра; "
+                                "запрещённое честно пойдёт в K3001\n"
+                              : "freestanding: только kernel32, без CRT/libstdc++; "
+                                "запрещённое честно пойдёт в K3001\n");
         }
         for (kinii::FileId fid : driver.order())
             cg.scan_features(driver.ast_of(fid));
@@ -889,7 +896,14 @@ int cmd_build(const std::vector<std::string>& files, const std::string& out,
     }
     if (freestanding) {
         // -nostdlib: никакой CRT; вход задаёт сгенерированная _start.
-        cxx_argv.insert(cxx_argv.end(), {"-nostdlib", "-lkernel32", "-e", "_start"});
+        if (target == Target::Linux) {
+            // N-4: Linux без libc — статика, без kernel32.
+            cxx_argv.insert(cxx_argv.end(),
+                            {"-nostdlib", "-static", "-ffreestanding",
+                             "-fno-builtin", "-e", "_start"});
+        } else {
+            cxx_argv.insert(cxx_argv.end(), {"-nostdlib", "-lkernel32", "-e", "_start"});
+        }
     }
     std::string log_path = "kinic_build/" + stem + ".g++.log"; // G-11
     int spawn_errno = 0;

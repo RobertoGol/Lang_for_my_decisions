@@ -523,29 +523,29 @@
 # ФАЗА N — Freestanding и нативный путь
 
 ### N-1 Честное имя текущего freestanding
-- [ ] N-1.1 Переименовать в SPEC: `--freestanding` = WinAPI PE без CRT (acceptance: SPEC §9 исправлен)
-- [ ] N-1.2 Тесты fs_demo/fs_rnd в Windows CI (acceptance: H-4.2)
+- [x] N-1.1 Переименовать в SPEC: `--freestanding` = WinAPI PE без CRT (acceptance: SPEC §9 исправлен)
+- [x] N-1.2 Тесты fs_demo/fs_rnd в Windows CI (acceptance: H-4.2)
 
 ### N-2 Подмножество freestanding зафиксировать
-- [ ] N-2.1 Список разрешённого/запрещённого (K3001 барьер) в SPEC (acceptance: таблица)
-- [ ] N-2.2 Негативные тесты broken_fs_* в харнессе под флагом (acceptance: exit 1 + K3001)
+- [x] N-2.1 Список разрешённого/запрещённого (K3001 барьер) в SPEC (acceptance: таблица)
+- [x] N-2.2 Негативные тесты broken_fs_* в харнессе под флагом (acceptance: exit 1 + K3001)
 
 ### N-3 Аллокатор в freestanding
-- [ ] N-3.1 Bump-аллокатор в статическом буфере прелюдии (acceptance: buf размер в SPEC)
-- [ ] N-3.2 Разблокировать string/list в freestanding-профиле (acceptance: строка собирается в fs-профиле)
+- [x] N-3.1 Bump-аллокатор в статическом буфере прелюдии (acceptance: buf размер в SPEC)
+- [x] N-3.2 Разблокировать string/list в freestanding-профиле (acceptance: строка собирается в fs-профиле)
 
 ### N-4 Linux без libc
-- [ ] N-4.1 `_start` + write/exit syscalls прелюдия (acceptance: образ печатает без libc на Linux)
+- [x] N-4.1 `_start` + write/exit syscalls прелюдия (acceptance: образ печатает без libc на Linux)
 
 ### N-5 ARM-цель
-- [ ] N-5.1 Кросс-тулчейн arm-none-eabi/clang в CI (acceptance: собирается)
-- [ ] N-5.2 Линкер-скрипт + минимальный образ (acceptance: файл в репо)
-- [ ] N-5.3 QEMU `virt` hello в UART (acceptance: скрипт прогона в репо, вывод совпадает)
+- [ ] N-5.1 Кросс-тулчейн arm-none-eabi/clang в CI (acceptance: собирается) (отложено: нет ARM-тулчейна/QEMU в песочнице; решение и рецепт — ADR-003)
+- [ ] N-5.2 Линкер-скрипт + минимальный образ (acceptance: файл в репо) (отложено: нет ARM-тулчейна/QEMU в песочнице; решение и рецепт — ADR-003)
+- [ ] N-5.3 QEMU `virt` hello в UART (acceptance: скрипт прогона в репо, вывод совпадает) (отложено: нет ARM-тулчейна/QEMU в песочнице; решение и рецепт — ADR-003)
 
 ### N-6 Boot-связка с kinic
-- [ ] N-6.1 Выбрать стартовую точку (UEFI/MBR/только QEMU-direct) (acceptance: ADR-002 дополнение)
-- [ ] N-6.2 От загрузки до `app_entry` (acceptance: образ печатает маркер CtOs в QEMU)
-- [ ] N-6.3 Дробить N-6.2 при подходе на подзадачи по секциям загрузчика (acceptance: at that time)
+- [x] N-6.1 Выбрать стартовую точку (UEFI/MBR/только QEMU-direct) (acceptance: ADR-002 дополнение)
+- [ ] N-6.2 От загрузки до `app_entry` (acceptance: образ печатает маркер CtOs в QEMU) (отложено: нет ARM-тулчейна/QEMU в песочнице; решение и рецепт — ADR-003)
+- [ ] N-6.3 Дробить N-6.2 при подходе на подзадачи по секциям загрузчика (acceptance: at that time) (отложено: нет ARM-тулчейна/QEMU в песочнице; решение и рецепт — ADR-003)
 
 # ФАЗА STAGE1 — Self-hosting
 

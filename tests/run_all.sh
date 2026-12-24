@@ -117,6 +117,26 @@ diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1
 
+# N-4/N-3: freestanding Linux без libc — образ печатает сам (syscall-прелюдия)
+if want "fs_linux_hello"; then
+  if "$KINIC" build tests/probes/fs_linux_hello.vc --freestanding --target linux -o "$WORK/fs_linux_hello" >/dev/null 2>&1; then
+    got="$("$WORK/fs_linux_hello" 2>/dev/null)"
+    exp="$(printf '333\n43\n444\nfs-ok\n42')"
+    if [ "$got" = "$exp" ]; then ok "fs_linux_hello (freestanding Linux)"; else bad "fs_linux_hello (вывод разошёлся: '$got')"; fi
+  else
+    bad "fs_linux_hello (freestanding-сборка упала)"
+  fi
+fi
+# N-2.2: словарь в freestanding — честный K3001 на build под флагом
+if want "broken_fs_map"; then
+  out="$("$KINIC" build examples/broken_fs_map.vc --freestanding --target linux -o "$WORK/broken_fs_map" 2>&1)"; ec=$?
+  if [ "$ec" != "0" ] && printf '%s' "$out" | grep -q "K3001"; then
+    ok "broken_fs_map (негатив K3001)"
+  else
+    bad "broken_fs_map (ждали отказ K3001, exit=$ec)"
+  fi
+fi
+
 # M-2.3: ctos-bc — золотой байтовый вектор bootlog-минимума (байт-в-байт)
 if want "bootlog_bc"; then
   if "$KINIC" build tests/probes/bootlog_bc.vc --backend ctos-bc -o "$WORK/bootlog_bc.ctos" >/dev/null 2>&1 &&

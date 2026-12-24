@@ -40,6 +40,8 @@ public:
 
     // --freestanding: прелюдия на WinAPI, честный срез языка (без кучи).
     void set_freestanding(bool fs) { freestanding_ = fs; }
+    // N-4: flavor Linux (syscall-прелюдия вместо kernel32) при --target linux.
+    void set_freestanding_linux(bool v) { fs_linux_ = v; }
 
     // Порядок генерации (G-4): типы -> прототипы fn -> globals -> тела fn.
     void declare_types(Stmt* root);
@@ -115,6 +117,7 @@ private:
     // Freestanding-режим (--freestanding): только kernel32, без CRT и
     // libstdc++. Куча пока своя не заведена — честный срез языка.
     bool freestanding_ = false;
+    bool fs_linux_ = false; // N-4: Linux flavor (требует freestanding_)
 };
 
 // Готовит имя exe по умолчанию (стебель входного файла) — helper для CLI.
