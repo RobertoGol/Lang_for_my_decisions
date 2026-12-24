@@ -15,6 +15,7 @@
 #include "kinii/parser.h"
 #include "kinii/sema.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
