@@ -131,9 +131,9 @@
 - [ ] H-3.3 Правило в README/CONTRIBUTING: красный харнесс = нельзя мержить (acceptance: DOC-1)
 
 ### H-4 CI
-- [ ] H-4.1 GitHub Actions Linux: g++ в чистой среде + `tests/run_all.sh` (acceptance: workflow в `.github/workflows/`, зелёный на пуше)
-- [ ] H-4.2 GitHub Actions Windows: MinGW g++ + run_all (или ps1-аналог ниже) (acceptance: джоб зелёный)
-- [ ] H-4.3 `tests/run_all.ps1` для Windows-локалки (acceptance: паритет с .sh по тестам)
+- [x] H-4.1 GitHub Actions Linux: g++ в чистой среде + `tests/run_all.sh` (acceptance: workflow в `.github/workflows/`, зелёный на пуше)
+- [x] H-4.2 GitHub Actions Windows: MinGW g++ + run_all (или ps1-аналог ниже) (acceptance: джоб зелёный)
+- [x] H-4.3 `tests/run_all.ps1` для Windows-локалки (acceptance: паритет с .sh по тестам)
 
 ### H-5 Пробы из AUDIT как регрессионные тесты
 - [x] H-5.1 Таблица P0-5 → `tests/probes/neg_*.vc` с ожидаемым K-кодом (acceptance: каждая проба — файл + строка в харнессе; deps: T-фаза для зелёного)

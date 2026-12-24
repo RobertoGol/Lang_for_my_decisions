@@ -25,11 +25,11 @@ jobs:
       - name: Setup MinGW (MSYS2)
         uses: msys2/setup-msys2@v2
         with:
-          msystem: MINGW64
-          install: mingw-w64-x86_64-gcc
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
       - name: Build kinic + run full test harness (PowerShell)
         shell: pwsh
         run: |
-          $env:Path = "C:\msys64\mingw64\bin;$env:Path"
+          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
           g++ --version
           .\tests\run_all.ps1
