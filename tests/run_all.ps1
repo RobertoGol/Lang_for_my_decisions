@@ -162,7 +162,25 @@ try {
     if ($p) { $out = (& $p 2>&1 | Out-String); $rc = $LASTEXITCODE } else { $out = ''; $rc = -1 }
     if ($p -and $rc -eq 4 -and $out -match 'before' -and $out -notmatch 'after') { Ok 'sys_exit_probe (exit 4)' } else { Bad "sys_exit_probe (exit 4: rc=$rc)" }
 
-    # E-7 idempotency loop disabled temporarily (bisect CI failure)
+    # E-7: fmt идемпотентен; битый ввод — отказ ≠0, файл не трогаем
+    # (Start-Process с редиректом в файлы: байт-в-байт, без кодировочных игр pwsh;
+    #  ::error:: — аннотации CI видны в API даже когда логи недоступны)
+    $fmtOk = $true
+    $fmtFiles = @(Get-ChildItem examples -Filter *.vc) + @(Get-ChildItem tests/probes -Filter *.vc)
+    foreach ($f in $fmtFiles) {
+        if ($f.Name -like 'broken*') { continue }
+        $o1file = Join-Path $WORK 'fmt1.out'
+        $o2file = Join-Path $WORK 'fmt2.out'
+        $tmpF = Join-Path $WORK 'fmt1.vc'
+        $errF = Join-Path $WORK 'fmt.err'
+        $pr = Start-Process -FilePath $KINIC -ArgumentList @('fmt', $f.FullName) -RedirectStandardOutput $o1file -RedirectStandardError $errF -Wait -PassThru -NoNewWindow
+        if ($pr.ExitCode -ne 0) { $fmtOk = $false; Bad "fmt (parse fail: $($f.Name))"; Write-Host "::error title=fmt-parse::$($f.FullName) exit=$($pr.ExitCode)"; break }
+        Copy-Item $o1file $tmpF -Force
+        $pr = Start-Process -FilePath $KINIC -ArgumentList @('fmt', $tmpF) -RedirectStandardOutput $o2file -RedirectStandardError $errF -Wait -PassThru -NoNewWindow
+        if ($pr.ExitCode -ne 0) { $fmtOk = $false; Bad "fmt (second fail: $($f.Name))"; Write-Host "::error title=fmt-second::$($f.Name) exit=$($pr.ExitCode)"; break }
+        if ((Get-FileHash $o1file).Hash -ne (Get-FileHash $o2file).Hash) { $fmtOk = $false; Bad "fmt (not idempotent: $($f.Name))"; Write-Host "::error title=fmt-idem::$($f.Name) hashes differ"; break }
+    }
+    if ($fmtOk) { Ok 'fmt (idempotent)' }
     $brokenCopy = Join-Path $WORK 'fmt_broken.vc'
     Copy-Item 'tests/probes/broken_fraction.vc' $brokenCopy
     $before = (Get-FileHash $brokenCopy).Hash

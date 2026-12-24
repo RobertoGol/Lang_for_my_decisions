@@ -149,9 +149,9 @@ if [ -n "$p" ] && [ $RC -eq 4 ] && printf '%s' "$OUT" | grep -q "before" && ! pr
 fmt_ok=1
 for f in examples/*.vc tests/probes/*.vc; do
   case "$f" in *broken*) continue;; esac
-  "$KINIC" fmt "$f" > "$WORK/fmt1.out" 2>/dev/null || { fmt_ok=0; echo "fmt parse fail: $f"; break; }
-  "$KINIC" fmt "$WORK/fmt1.out" > "$WORK/fmt2.out" 2>/dev/null || { fmt_ok=0; echo "fmt second fail: $f"; break; }
-  cmp -s "$WORK/fmt1.out" "$WORK/fmt2.out" || { fmt_ok=0; echo "fmt not idempotent: $f"; break; }
+  "$KINIC" fmt "$f" > "$WORK/fmt1.out" 2>/dev/null || { fmt_ok=0; echo "::error title=fmt-parse::$f"; break; }
+  "$KINIC" fmt "$WORK/fmt1.out" > "$WORK/fmt2.out" 2>/dev/null || { fmt_ok=0; echo "::error title=fmt-second::$f"; break; }
+  cmp -s "$WORK/fmt1.out" "$WORK/fmt2.out" || { fmt_ok=0; echo "::error title=fmt-idem::$f"; break; }
 done
 if [ $fmt_ok -eq 1 ]; then ok "fmt (idempotent)"; else bad "fmt (idempotent)"; fi
 cp tests/probes/broken_fraction.vc "$WORK/fmt_broken.vc"
