@@ -114,6 +114,19 @@ diag_expect broken_async K1018 1
 diag_expect broken_string_method K3001 1
 diag_expect broken_lambda_capture K2025 1
 diag_expect broken_lambda_selfref K2025 1
+diag_expect broken_channel_type K2003 1
+diag_expect broken_channel_copy K2003 1
+
+# L-12: гонка в isolate — предупреждение K2026, check при этом успешен (exit 0)
+if want "isolate_race_warn"; then
+  out="$("$KINIC" check tests/probes/isolate_race_warn.vc 2>&1)"; ec=$?
+  n="$(printf '%s' "$out" | grep -c 'warning\[K2026\]' || true)"
+  if [ "$n" = "1" ] && [ "$ec" = "0" ]; then
+    ok "isolate_race_warn (warning K2026 x1)"
+  else
+    bad "isolate_race_warn (warning: ждали K2026 x1 и exit 0, получили n=$n exit=$ec)"; printf '%s\n' "$out" | head -5
+  fi
+fi
 
 # G-8: app_entry строго один — проверяется на build (K3002/K4005), не на check
 build_expect() { # файл код

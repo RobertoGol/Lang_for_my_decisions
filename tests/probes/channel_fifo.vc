@@ -1,0 +1,15 @@
+fn produce(c: channel<u32>) {
+    c.send(10);
+    c.send(20);
+    c.send(12);
+}
+
+app_entry {
+    let ch: channel<u32> = channel();
+    produce(ch);
+    let a = ch.recv();
+    let b = ch.recv();
+    let c = ch.recv();
+    print(a + b + c);
+    print(ch.size());
+}

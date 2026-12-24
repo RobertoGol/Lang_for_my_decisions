@@ -71,7 +71,7 @@ bool is_known_root(const std::string& name) {
     // T-12.2/T-12.3: только реально реализованные модули. Фантазийные
     // корни (net/hw/mem/telemetry/fwr/...) и нереализованный range честно
     // получают K2002 в семантике, а не молчаливый проход до K3001 бэкенда.
-    static const std::set<std::string> roots = {"sys", "console", "print", "len",
+    static const std::set<std::string> roots = {"sys", "console", "print", "len", "channel", "chan",
                                                 "write", "panic", "to_int", "to_string",
                                                 "min", "max", "abs", "pow_int"};
     return roots.count(name) != 0;
@@ -166,6 +166,8 @@ private:
     // Переменные из скоупов мельче (локальные окружающие) захвачены снимком.
     int lambda_boundary_ = 0;
     std::string init_lambda_name_; // имя переменной, инициализатор которой идём
+    bool in_isolate_ = false; // L-12: тело node/isolate (или его fn) — другой поток
+    bool chan_init_ = false;  // L-12: идём прямой инициализатор channel() в let
     int fn_nest_ = 0; // G-9: глубина тел fn/app_entry (вложенный FnDecl — K2024)
     bool collect_only_ = false; // фаза сбора T-7: без тел
     bool seeded_ = false;       // корневой скоуп посеян из фазы сбора (T-7)
@@ -254,6 +256,32 @@ private:
     // K2025. Захвачен снимок по значению: запись в копию снаружи невидима,
     // а в C++ это ещё и ошибка — честнее запретить на уровне языка.
     // Глобали (индекс скоупа 0) и свои параметры/локальные — можно.
+    // L-12: символ живёт в файловом скоупе (глобальный let/const узла/файла)?
+    bool symbol_is_global(const Symbol* s, const std::string& name) {
+        if (!s) return false;
+        size_t file_idx = seeded_ ? 1u : 0u;
+        if (scopes_.size() <= file_idx) return false;
+        auto it = scopes_[file_idx]->syms.find(name);
+        return it != scopes_[file_idx]->syms.end() && &it->second == s;
+    }
+
+    // L-12: обращение из тела isolate/node к глобальной mutable переменной —
+    // другая нить, данные без синхронизации = гонка. Предупреждение, не ошибка:
+    // const и сами каналы безопасны по устройству.
+    void check_race(const Symbol* s, const std::string& name, const Span& sp,
+                    bool is_global) {
+        if (!in_isolate_ || !is_global || !s || s->is_const) return;
+        if (s->kind != Symbol::Var) return;
+        if (s->type && s->type->kind == Type::Channel) return;
+        dg_.warning("K2026",
+                    "тело isolate/node обращается к глобальной переменной '" +
+                        name + "' без синхронизации — возможна гонка данных",
+                    sp)
+            .hint("передавайте данные каналом channel<T>: send()/recv(); "
+                  "или сделайте переменную const")
+            .emit();
+    }
+
     void check_lambda_capture(const std::string& name, const Span& sp) {
         if (lambda_boundary_ <= 0) return;
         int idx = -1;
@@ -278,6 +306,19 @@ private:
         TypePtr st_t = type_struct(st->name);
         for (const auto& f : st->fields)
             st_t->fields.push_back({f.name, resolve_type(f.type.get())});
+        for (const auto& f : st->fields) { // L-12
+            TypePtr ft = resolve_type(f.type.get());
+            if (ft && ft->kind == Type::Channel) {
+                dg_.error("K2003",
+                          "поле '" + f.name + "' структуры '" + st->name +
+                              "' не может быть каналом: структура копируется "
+                              "целиком, а канал — нет",
+                          f.span)
+                    .hint("держите канал отдельной переменной и передавайте "
+                          "параметром рядом со структурой")
+                    .emit();
+            }
+        }
         structs_[st->name] = st_t;
         Symbol s;
         s.kind = Symbol::Struct;
@@ -421,7 +462,10 @@ private:
                 .emit();
             return;
         }
-        if (cur()->find(name)) return;
+        if (Symbol* ls = cur()->find(name)) {
+            check_race(ls, name, sp, symbol_is_global(ls, name)); // L-12
+            return;
+        }
         if (is_known_root(name)) return;
 
         // Поиск в других файлах проекта.
@@ -443,6 +487,7 @@ private:
             }
             if (is_imported(gsym->file) || res_.project_wide) {
                 gsym->used = true; // пригодится оптимизатору
+                check_race(gsym, name, sp, true); // L-12
                 return;            // имя из другого файла проекта — корректно
             }
             std::string other;
@@ -600,7 +645,9 @@ private:
                     if (s && s->type && s->type->kind == Type::Fn && s->type->fn_ret)
                         return s->type->fn_ret;
                     if (callee->text == "print") return type_void();
-                    if (callee->text == "len") return type_int(32, "u32");
+                    if (callee->text == "channel" || callee->text == "chan") // L-12
+                    return type_channel(type_unknown());
+                if (callee->text == "len") return type_int(32, "u32");
                     if (callee->text == "to_int") return type_int(64, "i64", true); // S-3.3
                     if (callee->text == "to_string") return type_string();          // S-3.4
                     if (callee->text == "panic" || callee->text == "write")
@@ -640,6 +687,11 @@ private:
                         if (m == "keys") return type_list(bt->elem ? bt->elem : type_unknown());
                         if (m == "values") return type_list(bt->val ? bt->val : type_unknown());
                         if (m == "size") return type_int(64, "u64");
+                    } else if (bt->kind == Type::Channel) { // L-12
+                        if (m == "recv" || m == "try_recv")
+                            return bt->elem ? bt->elem : type_unknown();
+                        if (m == "send" || m == "close") return type_void();
+                        if (m == "size" || m == "len") return type_int(32, "u32");
                     }
                 }
                 return type_unknown();
@@ -734,13 +786,63 @@ private:
                 s.file = fid_;
                 s.span = st->name_span.file != kNoFile ? st->name_span : st->span;
                 declare(s);
+                if (declared && declared->kind == Type::Channel &&
+                    st->kind == Stmt::Const) {
+                    dg_.error("K2003",
+                              "const-канал запрещён: send() меняет внутреннее "
+                              "состояние канала",
+                              s.span)
+                        .hint("объявите канал через let")
+                        .emit();
+                }
 
                 if (st->init) {
                     std::string saved_init_name = init_lambda_name_;
                     init_lambda_name_ = st->name;
+                    bool saved_chan = chan_init_;
+                    chan_init_ = st->init->kind == Expr::Call &&
+                                 !st->init->kids.empty() &&
+                                 st->init->kids[0]->kind == Expr::Ident &&
+                                 (st->init->kids[0]->text == "channel" ||
+                                  st->init->kids[0]->text == "chan");
                     walk_expr(st->init.get());
+                    chan_init_ = saved_chan;
                     init_lambda_name_ = saved_init_name;
                     const TypePtr init_t = expr_type_of(st->init.get());
+                    { // L-12: channel() требует явного channel<T> и является
+                      // единственным легальным инициализатором канала.
+                        bool is_chan_call =
+                            st->init->kind == Expr::Call &&
+                            !st->init->kids.empty() &&
+                            st->init->kids[0]->kind == Expr::Ident &&
+                            (st->init->kids[0]->text == "channel" ||
+                             st->init->kids[0]->text == "chan");
+                        if (is_chan_call &&
+                            !(declared && declared->kind == Type::Channel)) {
+                            dg_.error("K2003",
+                                      "тип канала нужно указать явно",
+                                      st->init->span)
+                                .hint("пишите: let ch: channel<T> = channel();")
+                                .emit();
+                        } else if (!is_chan_call && init_t &&
+                                   init_t->kind == Type::Channel) {
+                            dg_.error("K2003",
+                                      "канал нельзя копировать присваиванием: "
+                                      "каналы не копируются",
+                                      st->init->span)
+                                .hint("передайте канал параметром функции")
+                                .emit();
+                        } else if (declared &&
+                                   declared->kind == Type::Channel &&
+                                   !is_chan_call) {
+                            dg_.error("K2003",
+                                      "канал создаётся только через channel() "
+                                      "(каналы не копируются)",
+                                      st->init->span)
+                                .hint("пишите: let ch: channel<T> = channel();")
+                                .emit();
+                        }
+                    }
 
                     if (!declared) {
                         // Без аннотации тип выводим из инициализатора (T-2.1;
@@ -871,6 +973,15 @@ private:
                 }
                 Symbol s = register_fn(st);
                 const TypePtr ret_t = s.type->fn_ret;
+                if (ret_t && ret_t->kind == Type::Channel) {
+                    dg_.error("K2003",
+                              "функция '" + st->name +
+                                  "' не может возвращать канал по значению: "
+                                  "канал нельзя копировать",
+                              s.span)
+                        .hint("передавайте канал параметром: fn f(ch: channel<T>)")
+                        .emit();
+                }
 
                 push_scope();
                 for (const auto& pr : st->params) {
@@ -931,9 +1042,12 @@ private:
                 fn_ctx_.decl_span = s.span;
                 fn_ctx_.has_value_return = false;
                 in_fn_ = true;
+                bool saved_iso = in_isolate_;
+                in_isolate_ = true; // L-12: тело узла — отдельный поток
                 push_scope();
                 if (st->block) walk_stmt(st->block.get());
                 pop_scope();
+                in_isolate_ = saved_iso;
                 fn_ctx_ = saved_ctx;
                 in_fn_ = saved_in_fn;
                 // Функции узла — функции проекта: поднимаем их на верхний уровень
@@ -951,7 +1065,10 @@ private:
                 in_fn_ = true;
                 push_scope();
                 fn_nest_++;
+                bool saved_iso2 = in_isolate_;
+                in_isolate_ = false; // L-12: app_entry — главный поток
                 if (st->block) walk_stmt(st->block.get());
+                in_isolate_ = saved_iso2;
                 fn_nest_--;
                 pop_scope();
                 fn_ctx_ = saved_ctx;
@@ -1169,6 +1286,21 @@ private:
                     const Symbol* sym = cur()->find(dst->text);
                     if (!sym) sym = find_global(dst->text);
                     if (sym) check_lambda_capture(dst->text, dst->span);
+                    if (sym) // L-12
+                        check_race(sym, dst->text, dst->span,
+                                   symbol_is_global(sym, dst->text) ||
+                                       sym == find_global(dst->text));
+                    if (sym && sym->type &&
+                        sym->type->kind == Type::Channel) {
+                        dg_.error("K2003",
+                                  "канал '" + dst->text +
+                                      "' нельзя присваивать как значение: "
+                                      "каналы не копируются",
+                                  dst->span)
+                            .hint("передайте канал параметром функции или "
+                                  "создайте свой channel()")
+                            .emit();
+                    }
                     if (sym && sym->is_const) {
                         auto b = dg_.error(
                             "K2004",
@@ -1263,6 +1395,13 @@ private:
                 fn_ctx_.name = "<лямбда>";
                 fn_ctx_.ret = e->ret_type ? resolve_type(e->ret_type.get())
                                           : type_void();
+                if (fn_ctx_.ret && fn_ctx_.ret->kind == Type::Channel) {
+                    dg_.error("K2003",
+                              "лямбда не может возвращать канал по значению",
+                              e->span)
+                                .hint("передавайте канал параметром лямбды")
+                        .emit();
+                }
                 fn_ctx_.decl_span = e->span;
                 fn_ctx_.has_value_return = false;
                 in_fn_ = true;
@@ -1351,6 +1490,24 @@ private:
                         }
                     }
                     // len(x): x обязан быть строкой/списком/словарём, не числом.
+                    // L-12: channel() легален только в прямом инициализаторе let.
+                    if (!var_call && (callee->text == "channel" ||
+                                      callee->text == "chan")) {
+                        if (!chan_init_) {
+                            dg_.error("K2003",
+                                      "channel() можно только в инициализаторе: "
+                                      "let ch: channel<T> = channel();",
+                                      e->span)
+                                .hint("канал нельзя создавать молча в выражении — "
+                                      "объявите его в let с явным типом")
+                                .emit();
+                        } else if (e->kids.size() != 1) {
+                            dg_.error("K2006",
+                                      "channel() не принимает аргументов",
+                                      e->span)
+                                .emit();
+                        }
+                    }
                     if (!var_call && callee->text == "len" && e->kids.size() == 2) {
                         TypePtr at = expr_type_of(e->kids[1].get());
                         if (at->kind == Type::Int || at->kind == Type::Bool) {
@@ -1487,6 +1644,27 @@ private:
                             } else {
                                 dg_.error("K3001", "у списка нет метода '" + meth + "'", callee->span)
                                     .hint("у list<T> есть: len(), push(x), pop(), clear(), sort(), join(sep), contains(x)")
+                                    .emit();
+                            }
+                        } else if (bt->kind == Type::Channel) { // L-12
+                            TypePtr et = bt->elem;
+                            if (meth == "send") {
+                                if (want_args(1, "1 аргумент (значение канала)")) {
+                                    if (et && et->kind != Type::Unknown)
+                                        check_expr_assignable(
+                                            et.get(), e->kids[1].get(),
+                                            e->kids[1]->span);
+                                }
+                            } else if (meth == "recv" || meth == "try_recv" ||
+                                       meth == "close" || meth == "size" ||
+                                       meth == "len") {
+                                want_args(0, "0 аргументов");
+                            } else {
+                                dg_.error("K3001",
+                                          "у канала нет метода '" + meth + "'",
+                                          callee->span)
+                                    .hint("у channel<T> есть: send(x), recv(), "
+                                          "try_recv(), close(), size()")
                                     .emit();
                             }
                         } else if (bt->kind == Type::Struct &&

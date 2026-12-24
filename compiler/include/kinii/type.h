@@ -34,6 +34,7 @@ struct Type {
         Struct,   // name; fields
         Enum,     // name
         Fn,       // fn_params, fn_ret
+        Channel,  // channel<T>: elem = T (L-12; очередь с блокировкой)
         Cell,     // name = модификатор ("" = vocal)
         MapEntry, // запись словаря из for-in: elem=ключ, val=значение (.key/.value)
     };
@@ -69,6 +70,7 @@ TypePtr type_struct(const std::string& name);
 TypePtr type_enum(const std::string& name);
 TypePtr type_map_entry(TypePtr key, TypePtr val);
 TypePtr type_fn(std::vector<TypePtr> params, TypePtr ret);
+TypePtr type_channel(TypePtr elem); // L-12
 
 // Синтаксический TypeExpr -> разрешённый Type. Без реестра проекта:
 // незнакомое имя становится Struct(name) — валидность имени проверяет

@@ -54,7 +54,7 @@ const std::unordered_map<std::string, Tok> kKeywords = {
     {"i8", Tok::TyI8},   {"i16", Tok::TyI16}, {"i32", Tok::TyI32}, {"i64", Tok::TyI64},
     {"u64", Tok::TyU64}, {"string", Tok::TyString}, {"bool", Tok::TyBool},
     {"ptr", Tok::TyPtr}, {"v_word", Tok::TyVWord}, {"v_addr", Tok::TyVAddr},
-    {"list", Tok::TyList}, {"map", Tok::TyMap},
+    {"list", Tok::TyList}, {"map", Tok::TyMap}, {"channel", Tok::TyChannel},
 };
 
 struct Lexer {
@@ -783,6 +783,7 @@ const char* tok_name(Tok t) {
         case Tok::TyVAddr: return "v_addr";
         case Tok::TyList: return "list";
         case Tok::TyMap: return "map";
+        case Tok::TyChannel: return "channel";
         case Tok::Plus: return "+";
         case Tok::PlusEq: return "+=";
         case Tok::MinusEq: return "-=";

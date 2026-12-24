@@ -191,6 +191,13 @@ void CodeGen::scan_features(const Stmt* root) {
             case TypeExpr::Cell:
                 walk_type(t->elem.get());
                 break;
+            case TypeExpr::Channel: // L-12
+                need_channel_ = true;
+                need_panic_ = true; // channel<T> внутри зовёт panic_msg
+                if (freestanding_)
+                    forbid_fs("каналы channel<T> — нужен std::mutex из libstdc++", t->span);
+                walk_type(t->elem.get());
+                break;
             case TypeExpr::Fn: // L-5
                 need_functional_ = true;
                 if (freestanding_)
@@ -530,6 +537,7 @@ T kn_pow_int(const T& base, int64_t exp) {
     if (need_vector_) os_ << "#include <vector>\n";
     if (need_array_) os_ << "#include <array>\n";
     if (need_functional_) os_ << "#include <functional>\n"; // L-5
+    if (need_channel_) os_ << "#include <mutex>\n#include <condition_variable>\n#include <queue>\n"; // L-12
     if (need_map_) os_ << "#include <unordered_map>\n";
     if (need_thread_) os_ << "#include <thread>\n";
     if (need_exit_ || need_panic_) os_ << "#include <cstdlib>\n";
@@ -673,6 +681,42 @@ auto len(const C& c) -> decltype(c.size()) {
     std::fprintf(stderr, "panic: %s\n", m.c_str());
     std::exit(1);
 }
+)RT";
+    }
+    if (need_channel_) { // L-12: потокобезопасная очередь с блокировкой recv()
+        rt += R"RT(template <typename T>
+struct channel {
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::queue<T> q_;
+    bool closed_ = false;
+    channel() = default;
+    channel(const channel&) = delete;
+    channel& operator=(const channel&) = delete;
+    void send(const T& v) {
+        { std::lock_guard<std::mutex> lk(m_); q_.push(v); }
+        cv_.notify_one();
+    }
+    T recv() {
+        std::unique_lock<std::mutex> lk(m_);
+        cv_.wait(lk, [&] { return !q_.empty() || closed_; });
+        if (q_.empty()) panic_msg("recv() на закрытом пустом канале");
+        T v = q_.front(); q_.pop(); return v;
+    }
+    T try_recv() {
+        std::lock_guard<std::mutex> lk(m_);
+        if (q_.empty()) panic_msg("try_recv() на пустом канале");
+        T v = q_.front(); q_.pop(); return v;
+    }
+    void close() {
+        { std::lock_guard<std::mutex> lk(m_); closed_ = true; }
+        cv_.notify_all();
+    }
+    uint64_t size() {
+        std::lock_guard<std::mutex> lk(m_);
+        return static_cast<uint64_t>(q_.size());
+    }
+};
 )RT";
     }
     if (need_to_int_) {
@@ -890,6 +934,8 @@ std::string CodeGen::type_str(const TypeExpr* t) {
         case TypeExpr::Array:
             return "std::array<" + type_str(t->elem.get()) + ", " +
                    std::to_string(t->array_len) + ">";
+        case TypeExpr::Channel: // L-12: kn::channel<T>, параметры — по ссылке
+            return "kn::channel<" + type_str(t->elem.get()) + ">";
         case TypeExpr::Fn: { // L-5
             if (freestanding_) {
                 saw_error_ = true;
@@ -902,7 +948,9 @@ std::string CodeGen::type_str(const TypeExpr* t) {
                 return "void";
             }
             std::vector<std::string> pp;
-            for (const auto& pt : t->params) pp.push_back(type_str(pt.get()));
+            for (const auto& pt : t->params)
+                pp.push_back(type_str(pt.get()) +
+                             (pt && pt->kind == TypeExpr::Channel ? "&" : "")); // L-12
             std::string ret = t->elem ? type_str(t->elem.get()) : "void";
             return "std::function<" + ret + "(" + join_comma(pp) + ")>";
         }
@@ -913,7 +961,9 @@ std::string CodeGen::type_str(const TypeExpr* t) {
 // L-5: std::function<...> по сигнатуре конкретной лямбды (для let без аннотации).
 std::string CodeGen::fn_type_str_from_lambda(const Expr* e) {
     std::vector<std::string> pp;
-    for (const auto& p : e->params) pp.push_back(type_str(p.type.get()));
+    for (const auto& p : e->params)
+        pp.push_back(type_str(p.type.get()) +
+                     (p.type && p.type->kind == TypeExpr::Channel ? "&" : "")); // L-12
     std::string ret = e->ret_type ? type_str(e->ret_type.get()) : "void";
     return "std::function<" + ret + "(" + join_comma(pp) + ")>";
 }
@@ -974,7 +1024,10 @@ std::string CodeGen::gen_expr(const Expr* e) {
             // на момент создания (семантика зеркалит запрет K2025).
             std::vector<std::string> params;
             for (const auto& p : e->params)
-                params.push_back(type_str(p.type.get()) + " " +
+                params.push_back(type_str(p.type.get()) +
+                                 (p.type && p.type->kind == TypeExpr::Channel
+                                      ? "& "
+                                      : " ") +
                                  cpp_name(p.name));
             std::string ret = e->ret_type ? type_str(e->ret_type.get())
                                           : "void";
@@ -982,6 +1035,10 @@ std::string CodeGen::gen_expr(const Expr* e) {
             // после тела — восстановление (как emit_fn, только локально).
             auto saved_maps = map_vars_;
             auto saved_entry = entry_vars_;
+            auto saved_chans = chan_vars_; // L-12
+            for (const auto& p : e->params)
+                if (p.type && p.type->kind == TypeExpr::Channel)
+                    chan_vars_[p.name] = type_str(p.type->elem.get());
             for (const auto& p : e->params)
                 if (p.type && p.type->kind == TypeExpr::Map)
                     map_vars_[p.name] = type_str(p.type->elem.get()) + '\x1F' +
@@ -1000,6 +1057,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
             os_.rdbuf(old_buf);
             map_vars_ = saved_maps;
             entry_vars_ = saved_entry;
+            chan_vars_ = saved_chans; // L-12
             return cap + "(" + join_comma(params) + ") -> " + ret +
                    " {\n" + ss.str() + "}";
         }
@@ -1031,6 +1089,11 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     for (size_t i = 1; i < e->kids.size(); ++i)
                         args.push_back(gen_expr(e->kids[i].get()));
                     return "kn::print(" + join_comma(args) + ")";
+                }
+                if (callee->text == "channel" || callee->text == "chan") { // L-12
+                    // Достижимо только вне Let-init (sema это запрещает):
+                    // печатаем временный канал — честнее, чем молчать.
+                    return "kn::channel<int64_t>()";
                 }
                 if (callee->text == "len") {
                     if (e->kids.size() < 2) {
@@ -1174,6 +1237,57 @@ std::string CodeGen::gen_expr(const Expr* e) {
                             .hint("у map<K, V> есть: contains(k), remove(k), "
                                   "keys(), values(), size(), get_or(k, def); "
                                   "размер ещё даёт len(m)")
+                            .emit();
+                        return "0";
+                    }
+                }
+
+                // L-12: методы канала — var.send/recv/try_recv/close/size.
+                if (mbase && mbase->kind == Expr::Ident) {
+                    auto cv = chan_vars_.find(mbase->text);
+                    if (cv != chan_vars_.end()) {
+                        const std::string& meth = callee->field;
+                        const std::string var = cpp_name(mbase->text);
+                        std::string a1 =
+                            e->kids.size() > 1 ? gen_expr(e->kids[1].get()) : "";
+                        auto cwant = [&](size_t want) {
+                            if (e->kids.size() - 1 != want) {
+                                saw_error_ = true;
+                                dg_.error("K2006",
+                                          "метод '" + meth + "' канала принимает " +
+                                              std::to_string(want) + " аргумент(ов)",
+                                          callee->span)
+                                    .emit();
+                                return false;
+                            }
+                            return true;
+                        };
+                        if (meth == "send") {
+                            if (!cwant(1)) return "0";
+                            return var + ".send(" + a1 + ")";
+                        }
+                        if (meth == "recv") {
+                            if (!cwant(0)) return "0";
+                            return var + ".recv()";
+                        }
+                        if (meth == "try_recv") {
+                            if (!cwant(0)) return "0";
+                            return var + ".try_recv()";
+                        }
+                        if (meth == "close") {
+                            if (!cwant(0)) return "0";
+                            return var + ".close()";
+                        }
+                        if (meth == "size" || meth == "len") {
+                            if (!cwant(0)) return "0";
+                            return var + ".size()";
+                        }
+                        saw_error_ = true;
+                        dg_.error("K3001",
+                                  "у канала нет метода '" + meth + "'",
+                                  callee->span)
+                            .hint("у channel<T> есть: send(x), recv(), "
+                                  "try_recv(), close(), size()")
                             .emit();
                         return "0";
                     }
@@ -1571,6 +1685,20 @@ void CodeGen::gen_stmt(Stmt* s) {
             const std::string kw = s->kind == Stmt::Const ? "const " : "";
             std::string t = type_str(s->type.get());
             if (s->type) {
+                if (s->type->kind == TypeExpr::Channel) { // L-12
+                    chan_vars_[s->name] = type_str(s->type->elem.get());
+                    bool chan_init =
+                        s->init && s->init->kind == Expr::Call &&
+                        !s->init->kids.empty() &&
+                        s->init->kids[0]->kind == Expr::Ident &&
+                        (s->init->kids[0]->text == "channel" ||
+                         s->init->kids[0]->text == "chan");
+                    line(kw + t + " " + cpp_name(s->name) +
+                         (chan_init ? ";" : " = " +
+                             std::string(s->init ? gen_expr(s->init.get()) : "{}") +
+                             ";"));
+                    break;
+                }
                 if (s->type->kind == TypeExpr::Map)
                     map_vars_[s->name] = type_str(s->type->elem.get()) + '\x1F' +
                                          type_str(s->type->val.get());
@@ -1774,6 +1902,7 @@ void CodeGen::define_globals(Stmt* root) {
 void CodeGen::snapshot_globals() {
     map_vars_base_ = map_vars_;
     entry_vars_base_ = entry_vars_;
+    chan_vars_base_ = chan_vars_; // L-12
 }
 
 // Печать одной функции верхнего уровня.
@@ -1784,7 +1913,9 @@ std::string CodeGen::fn_signature(Stmt* s) {
     std::vector<std::string> params;
     for (const auto& p : s->params) {
         std::string pt = p.type ? type_str(p.type.get()) : "auto";
-        params.push_back(pt + " " + cpp_name(p.name));
+        bool is_chan = p.type && p.type->kind == TypeExpr::Channel; // L-12
+        params.push_back(pt + (is_chan ? "& " : " ") + cpp_name(p.name));
+        if (is_chan) chan_vars_[p.name] = type_str(p.type->elem.get());
         if (p.type && p.type->kind == TypeExpr::Map)
             map_vars_[p.name] = type_str(p.type->elem.get()) + '\x1F' +
                                 type_str(p.type->val.get());
@@ -1799,6 +1930,7 @@ void CodeGen::emit_fn(Stmt* s) {
     // регистрирует её собственные map-параметры поверх него.
     map_vars_ = map_vars_base_;
     entry_vars_ = entry_vars_base_;
+    chan_vars_ = chan_vars_base_; // L-12
     line("");
     trace_line(s->span);
     line(fn_signature(s) + " {");
@@ -1883,6 +2015,7 @@ void CodeGen::define_fns(Stmt* root) {
                 "kn_iso_body_" + std::to_string(iso_jobs_.size());
             map_vars_ = map_vars_base_;
             entry_vars_ = entry_vars_base_;
+            chan_vars_ = chan_vars_base_; // L-12
             line("");
             trace_line(s->span);
             line("void " + fname + "() {");
@@ -1937,6 +2070,7 @@ void CodeGen::define_entry(Stmt* root) {
     // G-5: у app_entry тоже своя область поверх глобального снимка.
     map_vars_ = map_vars_base_;
     entry_vars_ = entry_vars_base_;
+    chan_vars_ = chan_vars_base_; // L-12
     if (need_args_) {
         // S-1: sys.args() нужен argc/argv; без него сигнатура main прежняя.
         line("int main(int argc, char** argv) {");

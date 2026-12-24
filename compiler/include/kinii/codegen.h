@@ -79,6 +79,9 @@ private:
     std::string fn_signature(Stmt* s); // G-3: сигнатура для прототипа
 
     int fn_depth_ = 0; // L-5: глубина тел fn/лямбд (захват [=] можно не на уровне namespace)
+    bool need_channel_ = false; // L-12: прелюдия kn::channel<T>
+    std::map<std::string, std::string> chan_vars_;      // L-12: имя -> C++-тип элемента
+    std::map<std::string, std::string> chan_vars_base_; // L-12: глобальный снимок
     std::set<std::string> nodes_;         // имена node/isolate (не типы!)
     std::vector<std::string> iso_jobs_;   // kn_iso_body_N — потоки стартуют из main
 

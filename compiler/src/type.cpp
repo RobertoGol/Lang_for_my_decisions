@@ -86,6 +86,12 @@ TypePtr type_fn(std::vector<TypePtr> params, TypePtr ret) {
     return t;
 }
 
+TypePtr type_channel(TypePtr elem) { // L-12
+    auto t = make(Type::Channel);
+    t->elem = std::move(elem);
+    return t;
+}
+
 TypePtr resolve_type(const TypeExpr* t) {
     if (!t) return type_unknown();
     switch (t->kind) {
@@ -115,6 +121,8 @@ TypePtr resolve_type(const TypeExpr* t) {
             return type_map(resolve_type(t->elem.get()), resolve_type(t->val.get()));
         case TypeExpr::Array:
             return type_array(resolve_type(t->elem.get()), t->array_len);
+        case TypeExpr::Channel: // L-12
+            return type_channel(resolve_type(t->elem.get()));
         case TypeExpr::Fn: { // L-5: fn(T...) [-> R], без '->' — void
             std::vector<TypePtr> params;
             for (const auto& pt : t->params)
@@ -150,6 +158,9 @@ bool types_equal(const Type& a, const Type& b) {
             return types_equal(*a.elem, *b.elem) && types_equal(*a.val, *b.val);
         case Type::Array:
             return a.array_len == b.array_len && types_equal(*a.elem, *b.elem);
+        case Type::Channel:
+            return (!a.elem || !b.elem) ? (!a.elem && !b.elem)
+                                        : types_equal(*a.elem, *b.elem);
         case Type::Fn:
             if (a.fn_params.size() != b.fn_params.size()) return false;
             for (size_t i = 0; i < a.fn_params.size(); ++i)
@@ -176,6 +187,12 @@ bool types_assignable(const Type& dst, const Type& src) {
             return src.kind == Type::Array && dst.array_len == src.array_len &&
                    dst.elem && src.elem &&
                    types_assignable(*dst.elem, *src.elem);
+        case Type::Channel: // L-12: канал неизвестного элемента — assignable
+            return src.kind == Type::Channel &&
+                   (!dst.elem || !src.elem ||
+                    dst.elem->kind == Type::Unknown ||
+                    src.elem->kind == Type::Unknown ||
+                    types_assignable(*dst.elem, *src.elem));
         default:
             return false;
     }
@@ -207,6 +224,8 @@ std::string type_to_text(const Type* t) {
             return t->name.empty() ? ("u" + std::to_string(t->int_bits)) : t->name;
         case Type::Cell:
             return t->name.empty() ? "cell" : "cell:" + t->name;
+        case Type::Channel:
+            return "channel<" + type_to_text(t->elem.get()) + ">";
         case Type::List:
             return "list<" + type_to_text(t->elem.get()) + ">";
         case Type::Map:

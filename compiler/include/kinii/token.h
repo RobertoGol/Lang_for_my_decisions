@@ -18,7 +18,7 @@ enum class Tok : uint8_t {
     KwMove, KwDecide, KwWeight, KwBreak, KwContinue,
     KwTrue, KwFalse, KwCell, KwType, KwOperator, KwDefine, KwTag, KwAsm,
     // типы
-    TyU8, TyU16, TyU32, TyU64, TyI8, TyI16, TyI32, TyI64, TyString, TyBool, TyChar, TyPtr, TyVWord, TyVAddr, TyList, TyMap,
+    TyU8, TyU16, TyU32, TyU64, TyI8, TyI16, TyI32, TyI64, TyString, TyBool, TyChar, TyPtr, TyVWord, TyVAddr, TyList, TyMap, TyChannel,
     // пунктуация и операторы
     Plus, Minus, Star, Slash, Percent, PlusEq, MinusEq, StarEq, SlashEq, PercentEq,
     Amp, Pipe, Pipeline, Caret, Tilde, Bang,

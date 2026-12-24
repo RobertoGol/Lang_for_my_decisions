@@ -163,6 +163,7 @@ private:
             case Tok::TyU8: case Tok::TyU16: case Tok::TyU32: case Tok::TyU64:
             case Tok::TyString: case Tok::TyBool: case Tok::TyPtr: case Tok::TyChar:
             case Tok::TyVWord: case Tok::TyVAddr: case Tok::TyList: case Tok::TyMap:
+            case Tok::TyChannel:
             case Tok::TyI8: case Tok::TyI16: case Tok::TyI32: case Tok::TyI64:
             case Tok::KwCell:
             case Tok::Ident:
@@ -233,6 +234,15 @@ private:
                        "let map<string, u32> цены = [\"хлеб\": 50];");
                 ty->val = parse_type();   // значение
                 expect_gt( "'>' закрывающий map<K, V>");
+                break;
+            }
+
+            case Tok::TyChannel: {
+                advance();
+                ty->kind = TypeExpr::Channel;
+                expect(Tok::Lt, "'<' в channel<T>", "let ch: channel<u32> = channel();");
+                ty->elem = parse_type();
+                expect_gt("'>' закрывающий channel<T>");
                 break;
             }
 
@@ -1226,6 +1236,13 @@ private:
                 advance();
                 auto e = std::make_unique<Expr>(Expr::Bool);
                 e->text = t.text;
+                e->span = span_of(t);
+                return e;
+            }
+            case Tok::TyChannel: { // L-12: channel() — вызов-конструктор канала
+                advance();
+                auto e = std::make_unique<Expr>(Expr::Ident);
+                e->text = "channel";
                 e->span = span_of(t);
                 return e;
             }

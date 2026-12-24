@@ -14,7 +14,7 @@ struct Stmt;
 
 // ---------- Тип ----------
 struct TypeExpr {
-    enum Kind { Named, Cell, List, Array, Map, Fn };
+    enum Kind { Named, Cell, List, Array, Map, Fn, Channel }; // Channel: channel<T> (L-12)
     Kind kind = Named;
     std::string name;                // Named: "u32", "Point"; Cell: модификатор ("" = vocal)
     std::unique_ptr<TypeExpr> elem;  // List<T>: T; Map<K,V>: K; Fn: возврат (null = void)
