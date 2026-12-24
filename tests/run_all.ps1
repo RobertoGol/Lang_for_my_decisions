@@ -29,7 +29,7 @@ function Invoke-Captured($exe, $outFile) {
 try {
     Write-Host '== сборка kinic =='
     & $CXX -std=c++20 -O2 -Icompiler/include compiler/src/*.cpp -o $KINIC | Out-Null
-    if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL: kinic не собрался'; exit 1 }
+    if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL: kinic не собрался'; Write-Host "::error title=build::kinic build failed rc=$LASTEXITCODE"; exit 1 }
 
     function Run-Exact($src, $name) {
         $dir = Join-Path $WORK $name
@@ -191,6 +191,7 @@ try {
 
     # known-failures закрыты фазой O: SIDE-пробы переехали в точные тесты
 
+    Write-Host "::notice title=harness-summary::PASS=$script:PASS FAIL=$script:FAIL"
     Write-Host "== итог: PASS=$script:PASS FAIL=$script:FAIL =="
     if ($script:FAIL -eq 0) { exit 0 } else { exit 1 }
 }
