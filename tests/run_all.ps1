@@ -137,6 +137,9 @@ try {
     DiagExpect 'broken_map_method_arg' 'K2003' 1
     DiagExpect 'broken_channel_in_list' 'K2003' 1
     DiagExpect 'broken_channel_in_map' 'K2003' 1
+    DiagExpect 'broken_print_list' 'K3001' 1
+    DiagExpect 'broken_lambda_channel_capture' 'K2003' 1
+    DiagExpect 'broken_string_plus_list' 'K3001' 1
     DiagExpect 'broken_lambda_selfref' 'K2025' 1
     DiagExpect 'broken_channel_type' 'K2003' 1
     DiagExpect 'broken_channel_copy' 'K2003' 1

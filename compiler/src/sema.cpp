@@ -509,6 +509,18 @@ private:
             return;
         }
         if (Symbol* ls = cur()->find(name)) {
+            // L-5/L-12: захват канала в лямбду — снимок по значению копирует
+            // канал, а он некопируем: честная K2003 (глобалы не захватываются).
+            if (lambda_boundary_ > 0 && ls->type &&
+                ls->type->kind == Type::Channel &&
+                !symbol_is_global(ls, name)) {
+                dg_.error("K2003",
+                          "канал '" + name +
+                              "' нельзя захватить в лямбду: захват — снимок по значению, а канал копировать нельзя",
+                          sp)
+                    .hint("передайте канал параметром лямбды или сделайте его глобальным")
+                    .emit();
+            }
             check_race(ls, name, sp, symbol_is_global(ls, name)); // L-12
             return;
         }
@@ -1523,6 +1535,38 @@ private:
                         true;
                 walk_expr(e->kids[0].get());
                 const Expr* callee = e->kids[0].get();
+                // print/write/to_string: бэкенд печатает только скаляры и
+                // строки (text_of) — списки/словари/структуры/каналы/enum/fn
+                // раньше умирали в g++. Честная K3001 здесь, в sema.
+                {
+                    bool text_fn = false;
+                    if (callee->kind == Expr::Ident &&
+                        (callee->text == "print" || callee->text == "write" ||
+                         callee->text == "to_string"))
+                        text_fn = true;
+                    else if (callee->kind == Expr::Member &&
+                             dotted_path(callee) == "console.print")
+                        text_fn = true;
+                    if (text_fn) {
+                        auto printable = [](Type::Kind k) {
+                            return k == Type::Int || k == Type::Bool ||
+                                   k == Type::Char || k == Type::String ||
+                                   k == Type::Unknown || k == Type::Void;
+                        };
+                        for (size_t i = 1; i < e->kids.size(); ++i) {
+                            TypePtr at = expr_type_of(e->kids[i].get());
+                            if (at && !printable(at->kind)) {
+                                dg_.error("K3001",
+                                          "значение типа '" +
+                                              type_to_text(at.get()) +
+                                              "' нельзя напечатать: бэкенд печатает только числа, строки, bool и char",
+                                          e->kids[i]->span)
+                                    .hint("распечатайте элементы по одному: for по списку, .keys()/.values() у словаря")
+                                    .emit();
+                            }
+                        }
+                    }
+                }
                 if (callee->kind == Expr::Ident) {
                     const Symbol* s = cur()->find(callee->text);
                     if (!s) s = find_global(callee->text);
@@ -2123,6 +2167,25 @@ private:
                             .hint(e->text == "/"
                                       ? "знаменатель обязан быть ненулевым в рантайме; литеральный 0 — ошибка компиляции"
                                       : "остаток от деления на 0 не определён; литеральный 0 — ошибка компиляции")
+                            .emit();
+                    }
+                }
+                // Склейка строк: string + X бэкенд умеет только для
+                // скаляров (text_of/operator+) — остальное честная K3001.
+                if (e->text == "+" && e->kids.size() > 1) {
+                    TypePtr lt = expr_type_of(e->kids[0].get());
+                    TypePtr rt2 = expr_type_of(e->kids[1].get());
+                    auto scalar = [](Type::Kind k) {
+                        return k == Type::Int || k == Type::Bool ||
+                               k == Type::Char || k == Type::String ||
+                               k == Type::Unknown;
+                    };
+                    if ((lt->kind == Type::String && !scalar(rt2->kind)) ||
+                        (rt2->kind == Type::String && !scalar(lt->kind))) {
+                        dg_.error("K3001",
+                                  "строку можно склеить только с числом, строкой, bool или char",
+                                  e->span)
+                            .hint("значение другого типа сначала распечатайте по частям")
                             .emit();
                     }
                 }
