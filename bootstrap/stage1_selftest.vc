@@ -1,0 +1,525 @@
+// ===================================================================
+// stage1_selftest — порт стенда MiniOS `stage1_selftest.kt` на KINII-S
+// (ST-4.4). Семантика — зеркало оригинала: общий Scan_Word_Loop,
+// Reset_Scan на фазу, кумулятивный Emitted_Bytes и слоты (fu/call/if),
+// загрузчики слов по фазам, Write_Artifact_Report с патчем вызовов
+// (FILE_SEEK) и FILE_SEAL. Финальный артефакт пишется так же —
+// побайтовое сравнение с оригиналом выполняется в VM-тесте.
+//
+// Фазы: Ф1 узлы/скобки, Ф2 незакрытая группа, Ф3 stray-close,
+// Ф4 литерал '7', Ф5 двухзначный '12', Ф5б ru без номера, Ф7 вызов,
+// Ф7б eq+if слоты, Ф8 if/else №2, Ф9 второй if — отказ, Ф10 два
+// вызова, Ф10б память sv/va/eq, Ф10в gt, Ф11 ret/call, Ф12 аргумент,
+// Ф13 арифметика ad/su. Маркеры и коды ошибок — как в оригинале.
+// ===================================================================
+
+let g_token: u32 = 0;
+let g_syntax: u32 = 0;
+let g_error: u32 = 0;
+let g_fail: u32 = 0;
+let g_fpos: u32 = 0;
+let g_brace: u32 = 0;
+let g_paren: u32 = 0;
+let g_node: u32 = 0;
+let g_lit: u32 = 0;
+let g_emitted: u32 = 0;
+let g_oppend: u32 = 0;
+let g_oppos: u32 = 0;
+let g_runpend: u32 = 0;
+let g_runpos: u32 = 0;
+let g_jpterm: u32 = 0;
+let g_windex: u32 = 0;
+let g_call_count: u32 = 0;
+let g_fu_count: u32 = 0;
+let g_if_count: u32 = 0;
+let g_jmp_count: u32 = 0;
+let g_call_site: list<u32> = [0, 0, 0, 0];
+let g_call_fn: list<u32> = [0, 0, 0, 0];
+let g_fu: list<u32> = [0, 0, 0, 0];
+let g_if_site: list<u32> = [0, 0];
+let g_jmp_slot: list<u32> = [0, 0];
+let g_else_join: list<u32> = [0, 0];
+
+fn w8(v: u32) {
+    sys.stream_set(v);
+    sys.call(308);              // FILE_U8
+}
+
+fn w32(v: u32) {
+    sys.stream_set(v);
+    sys.call(305);              // FILE_PUT (BE32)
+}
+
+fn w16(v: u32) {
+    sys.stream_set(v);
+    sys.call(306);              // FILE_U16 (BE16)
+}
+
+// Честный отказ первого сбоя: возвращает 1 = остановить скан.
+fn bad(code: u32, pos: u32) -> u32 {
+    if (g_error == 0) {
+        g_fail = code;
+        g_fpos = pos;
+        g_error = 1;
+    }
+    return 1;
+}
+
+// Одно слово цепочки эмиссии; 1 = скан остановлен (стоп/отказ).
+fn emit_word(w: u32, i: u32) -> u32 {
+    if (w == 0x23) { w8(1); g_emitted += 1; g_token += 1; return 0; }
+    if (w == 0x6573) { w8(16); g_emitted += 1; g_token += 1; return 0; }
+    if (w == 0x7473) { w8(16); g_emitted += 1; g_token += 1; return 0; }
+    if (w == 0x7566) {
+        if (g_fu_count == 4) { return bad(4, i); }
+        g_fu[g_fu_count] = g_emitted;
+        g_fu_count += 1;
+        g_token += 1;
+        return 0;
+    }
+    if (w == 0x7572) {
+        if (g_runpend == 0) {
+            g_runpend = 1;
+            g_runpos = i;
+            g_token += 1;
+            return 0;
+        }
+        return bad(5, i);
+    }
+    if (w == 0x7673) {
+        w8(85); g_emitted += 1;
+        w32(15732721); g_emitted += 4;
+        g_token += 1;
+        return 0;
+    }
+    if (w == 0x6176) {
+        w8(18); g_emitted += 1;
+        w8(25); g_emitted += 1;
+        w32(15732721); g_emitted += 4;
+        g_token += 1;
+        return 0;
+    }
+    if (w == 0x6572) { w8(4); g_emitted += 1; g_token += 1; return 0; }
+    if (w == 0x7165) {
+        if (g_oppend == 0) { g_oppend = 22; g_oppos = i; g_token += 1; return 0; }
+        return bad(6, i);
+    }
+    if (w == 0x7467) {
+        if (g_oppend == 0) { g_oppend = 26; g_oppos = i; g_token += 1; return 0; }
+        return bad(6, i);
+    }
+    if (w == 0x746C) {
+        if (g_oppend == 0) { g_oppend = 27; g_oppos = i; g_token += 1; return 0; }
+        return bad(6, i);
+    }
+    if (w == 0x6461) {
+        if (g_oppend == 0) { g_oppend = 20; g_oppos = i; g_token += 1; return 0; }
+        return bad(6, i);
+    }
+    if (w == 0x7573) {
+        if (g_oppend == 0) { g_oppend = 23; g_oppos = i; g_token += 1; return 0; }
+        return bad(6, i);
+    }
+    if (w == 0x6669) {
+        if (g_if_count == 2) { return bad(4, i); }
+        w8(6); g_emitted += 1;
+        g_if_site[g_if_count] = g_emitted;
+        g_if_count += 1;
+        w32(0); g_emitted += 4;
+        g_token += 1;
+        return 0;
+    }
+    if (w == 0x7365) {
+        if (g_jmp_count == 2) { return bad(4, i); }
+        w8(7); g_emitted += 1;
+        g_jmp_slot[g_jmp_count] = g_emitted;
+        g_else_join[g_jmp_count] = g_emitted + 4;
+        g_jmp_count += 1;
+        w32(0); g_emitted += 4;
+        g_token += 1;
+        return 0;
+    }
+    if (w == 0x6574) {
+        w8(5); g_emitted += 1;
+        g_jpterm = g_emitted - 1;
+        g_token += 1;
+        return 0;
+    }
+    if (w > 47) {
+        if (!(w > 57)) {
+            g_lit = w - 48;
+            if (g_runpend == 1) {
+                g_runpend = 0;
+                if (g_lit == 0) { return bad(5, i); }
+                if (g_lit > 4) { return bad(5, i); }
+                if (g_call_count == 4) { return bad(4, i); }
+                w8(3); g_emitted += 1;
+                g_call_site[g_call_count] = g_emitted;
+                g_call_fn[g_call_count] = g_lit;
+                g_call_count += 1;
+                w32(0); g_emitted += 4;
+                g_token += 1;
+                return 0;
+            }
+            if (g_oppend == 0) {
+                w8(21); g_emitted += 1;
+                w32(g_lit); g_emitted += 4;
+                g_token += 1;
+                return 0;
+            }
+            w8(18); g_emitted += 1;
+            w8(g_oppend); g_emitted += 1;
+            w32(g_lit); g_emitted += 4;
+            g_oppend = 0;
+            g_token += 1;
+            return 0;
+        }
+    }
+    if (w == 0x7B) { g_syntax += 1; g_brace += 1; return 0; }
+    if (w == 0x7D) {
+        if (g_brace == 0) {
+            g_fail = 2; g_fpos = i; g_error = 1;
+            return 1;
+        }
+        g_syntax += 1; g_brace -= 1; g_node += 1;
+        return 0;
+    }
+    if (w == 0x28) { g_syntax += 1; g_paren += 1; return 0; }
+    if (w == 0x29) {
+        if (g_paren == 0) {
+            g_fail = 2; g_fpos = i; g_error = 1;
+            return 1;
+        }
+        g_syntax += 1; g_paren -= 1; g_node += 1;
+        return 0;
+    }
+    if (w == 0x3B) { g_syntax += 1; return 0; }
+    if (g_error == 0) {
+        g_fail = 1; g_fpos = i; g_error = 1;
+    }
+    return 1;
+}
+
+fn scan(words: list<u32>) {
+    let i: u32 = 0;
+    let stop: u32 = 0;
+    while (i < words.len()) {
+        if (stop == 0) {
+            let w: u32 = words[i];
+            if (w == 0x2E) {
+                if (!(g_runpend == 0)) {
+                    if (g_error == 0) {
+                        g_fail = 5; g_fpos = g_runpos; g_error = 1;
+                    }
+                    g_runpend = 0;
+                }
+                stop = 1;
+                g_windex = 16;
+            } else if (g_runpend == 1) {
+                let is_dig: u32 = 0;
+                if (w > 47) {
+                    if (!(w > 57)) { is_dig = 1; }
+                }
+                if (is_dig == 0) {
+                    if (g_error == 0) {
+                        g_fail = 5; g_fpos = g_runpos; g_error = 1;
+                    }
+                    g_runpend = 0;
+                    stop = 1;
+                    g_windex = 16;
+                } else {
+                    stop = emit_word(w, i);
+                    if (stop == 1) { g_windex = 16; }
+                }
+            } else {
+                stop = emit_word(w, i);
+                if (stop == 1) { g_windex = 16; }
+            }
+        }
+        i += 1;
+    }
+}
+
+fn reset_scan() {
+    g_token = 0;
+    g_syntax = 0;
+    g_error = 0;
+    g_fail = 0;
+    g_fpos = 0;
+    g_runpend = 0;
+    g_runpos = 0;
+    g_brace = 0;
+    g_paren = 0;
+    g_node = 0;
+    g_windex = 0;
+}
+
+fn write_report() {
+    if (g_error == 0) { w8(255); } else { w8(254); }
+    if (!(g_oppend == 0)) {
+        if (g_error == 0) {
+            g_fail = 6; g_fpos = g_oppos; g_error = 1;
+        }
+        g_oppend = 0;
+    }
+    if (!(g_runpend == 0)) {
+        if (g_error == 0) {
+            g_fail = 5; g_fpos = g_runpos; g_error = 1;
+        }
+        g_runpend = 0;
+    }
+    w32(g_token);
+    w32(g_syntax);
+    w32(g_node);
+    w32(g_error);
+    w32(g_fail);
+    w32(g_fpos);
+    let s: u32 = 0;
+    while (s < 4) {
+        if (!(g_call_site[s] == 0)) {
+            let fnn: u32 = g_call_fn[s];
+            let tgt: u32 = 0;
+            if (fnn == 1) { tgt = g_fu[0]; }
+            if (fnn == 2) { tgt = g_fu[1]; }
+            if (fnn == 3) { tgt = g_fu[2]; }
+            if (fnn > 3) { tgt = g_fu[3]; }
+            if (tgt == 0) {
+                if (g_error == 0) {
+                    g_fail = 5; g_fpos = 0; g_error = 1;
+                }
+            } else {
+                sys.stream_set(g_call_site[s] + 20);
+                sys.call(310);          // FILE_SEEK
+                sys.stream_set(tgt + 20);
+                sys.call(305);          // FILE_PUT
+            }
+            g_call_site[s] = 0;
+        }
+        s += 1;
+    }
+    // патч if-слотов 1..2: цель = Else_Join или JP_Site_Term (+20)
+    let t: u32 = 0;
+    while (t < 2) {
+        if (!(g_if_site[t] == 0)) {
+            let tgt2: u32 = g_else_join[t];
+            if (tgt2 == 0) { tgt2 = g_jpterm; }
+            sys.stream_set(g_if_site[t] + 20);
+            sys.call(310);          // FILE_SEEK
+            sys.stream_set(tgt2 + 20);
+            sys.call(305);          // FILE_PUT
+            g_if_site[t] = 0;
+            g_else_join[t] = 0;
+        }
+        t += 1;
+    }
+    // патч jmp-слотов 1..2: цель всегда JP_Site_Term (+20)
+    let u: u32 = 0;
+    while (u < 2) {
+        if (!(g_jmp_slot[u] == 0)) {
+            sys.stream_set(g_jmp_slot[u] + 20);
+            sys.call(310);          // FILE_SEEK
+            sys.stream_set(g_jpterm + 20);
+            sys.call(305);          // FILE_PUT
+            g_jmp_slot[u] = 0;
+        }
+        u += 1;
+    }
+    sys.call(309);                  // FILE_SEAL
+    sys.call(307);                  // FILE_END
+}
+
+app_entry {
+    print(36864);                   // 0x9000 START
+    sys.call(304);                  // FILE_BEGIN
+    w32(0x43544F53);                // 'CTOS' BE
+    w16(257);                       // ver 01 01
+    w16(512);                       // target 02 00 (байт-образ оригинала)
+    w32(0x14000000);                // entry 14 00 00 00 (LE 20)
+    w32(0xFFFFAAAA);                // tail FF FF AA AA (LE 0xAAAAFFFF)
+    w16(0);
+    w16(0);
+
+    // ---------- Ф1 ----------
+    print(36865);                   // 0x9001
+    let words1: list<u32> = [0x23, 0x6573, 0x7473, 0x7B, 0x6574, 0x7B, 0x7D, 0x28, 0x29, 0x7D, 0x2E];
+    reset_scan();
+    scan(words1);
+    print(37104);                   // 0x90F0
+    if (g_token == 4) { print(37136); } else { print(37014); }
+    if (g_syntax == 6) { print(37137); } else { print(37015); }
+    if (g_node == 3) { print(37138); } else { print(37016); }
+    if (g_error == 0) { print(37139); } else { print(37013); }
+    if (g_brace == 0) {
+        if (g_paren == 0) { print(37140); } else { print(37014); }
+    } else { print(37014); }
+
+    // ---------- Ф2 ----------
+    print(36866);                   // 0x9002
+    let words2: list<u32> = [0x7B, 0x7B, 0x7D, 0x2E];
+    reset_scan();
+    scan(words2);
+    print(37105);                   // 0x90F1
+    if (!(g_brace == 0)) {
+        g_error = 1; g_fail = 3; g_fpos = g_windex;
+    }
+    if (!(g_paren == 0)) {
+        if (g_brace == 0) {
+            g_error = 1; g_fail = 3; g_fpos = g_windex;
+        }
+    }
+    if (g_error == 1) { print(37168); } else { print(37014); }
+    if (g_fail == 3) { print(37248); } else { print(37015); }
+    if (g_node == 1) {
+        if (g_token == 0) { print(37169); } else { print(37015); }
+    } else { print(37015); }
+
+    // ---------- Ф3 ----------
+    print(36867);                   // 0x9003
+    let words3: list<u32> = [0x7D, 0x2E];
+    reset_scan();
+    scan(words3);
+    print(37106);                   // 0x90F2
+    if (g_error == 1) { print(37184); } else { print(37016); }
+    if (g_fail == 2) {
+        if (g_fpos == 0) { print(37249); } else { print(37016); }
+    } else { print(37016); }
+    if (g_node == 0) {
+        if (g_syntax == 0) { print(37185); } else { print(37014); }
+    } else { print(37014); }
+
+    // ---------- Ф4 ----------
+    print(36868);                   // 0x9004
+    let words4: list<u32> = [0x23, 0x37, 0x2E];
+    reset_scan();
+    scan(words4);
+    print(37107);                   // 0x90F3
+    if (g_error == 0) {
+        if (g_token == 2) { print(37173); } else { print(37015); }
+    } else { print(37013); }
+    if (g_lit == 7) { print(37200); } else { print(37014); }
+
+    // ---------- Ф5 ----------
+    print(36869);                   // 0x9005
+    let words5: list<u32> = [0x3232, 0x2E];
+    reset_scan();
+    scan(words5);
+    print(37108);                   // 0x90F4
+    if (g_error == 1) { print(37216); } else { print(37017); }
+    if (g_token == 0) { print(37217); } else { print(37014); }
+    if (g_fail == 1) {
+        if (g_fpos == 0) { print(37250); } else { print(37017); }
+    } else { print(37017); }
+
+    // ---------- Ф5б ----------
+    print(36874);                   // 0x900A
+    let words6: list<u32> = [0x7572, 0x6574, 0x2E];
+    reset_scan();
+    scan(words6);
+    print(37114);                   // 0x90FA
+    if (g_fail == 5) {
+        if (g_error == 1) { print(37272); } else { print(37017); }
+    } else { print(37014); }
+    if (g_fpos == 0) {
+        if (g_emitted == 10) { print(37273); } else { print(37016); }
+    } else { print(37014); }
+
+    // ---------- Ф7 ----------
+    print(36871);                   // 0x9007
+    let words7: list<u32> = [0x7566, 0x7572, 0x31, 0x6574, 0x2E];
+    reset_scan();
+    scan(words7);
+    print(37111);                   // 0x90F7
+    if (g_call_site[0] == 0) { print(37016); } else { print(37264); }
+    if (g_emitted == 16) { print(37265); } else { print(37015); }
+    if (g_jpterm == 15) { print(37266); } else { print(37014); }
+
+    // ---------- Ф7б ----------
+    print(36876);                   // 0x900C
+    let words8: list<u32> = [0x35, 0x7165, 0x37, 0x6669, 0x38, 0x7365, 0x39, 0x6574, 0x2E];
+    reset_scan();
+    scan(words8);
+    print(37116);                   // 0x90FC
+    if (g_emitted == 48) { print(37277); } else { print(37017); }
+    if (g_if_site[0] == 28) { print(37278); } else { print(37016); }
+    if (g_else_join[0] == 42) { print(37279); } else { print(37014); }
+
+    // ---------- Ф8 ----------
+    print(36872);                   // 0x9008
+    let words9: list<u32> = [0x30, 0x6669, 0x37, 0x7365, 0x6574, 0x2E];
+    reset_scan();
+    scan(words9);
+    print(37112);                   // 0x90F8
+    if (g_emitted == 69) { print(37267); } else { print(37017); }
+    if (g_else_join[1] == 68) { print(37268); } else { print(37016); }
+    if (g_if_site[1] == 54) {
+        if (g_jmp_slot[1] == 64) { print(37269); } else { print(37015); }
+    } else { print(37014); }
+
+    // ---------- Ф9 ----------
+    print(36873);                   // 0x9009
+    let words10: list<u32> = [0x6669, 0x6669, 0x6574, 0x2E];
+    reset_scan();
+    scan(words10);
+    print(37113);                   // 0x90F9
+    if (g_fail == 4) {
+        if (g_error == 1) { print(37270); } else { print(37017); }
+    } else { print(37014); }
+    if (g_fpos == 0) { print(37271); } else { print(37014); }
+
+    // ---------- Ф10 ----------
+    print(36875);                   // 0x900B
+    let words11: list<u32> = [0x7566, 0x6574, 0x7572, 0x31, 0x6574, 0x2E];
+    reset_scan();
+    scan(words11);
+    print(37115);                   // 0x90FB
+    if (g_emitted == 76) { print(37274); } else { print(37017); }
+    if (g_call_site[1] == 71) { print(37275); } else { print(37016); }
+    if (g_fu[1] == 69) { print(37276); } else { print(37014); }
+
+    // ---------- Ф10б ----------
+    print(36877);                   // 0x900D
+    let words12: list<u32> = [0x35, 0x7673, 0x6176, 0x7165, 0x38, 0x6574, 0x2E];
+    reset_scan();
+    scan(words12);
+    print(37117);                   // 0x90FD
+    if (g_emitted == 99) { print(37280); } else { print(37017); }
+
+    // ---------- Ф10в ----------
+    print(36878);                   // 0x900E
+    let words13: list<u32> = [0x37, 0x7467, 0x35, 0x6574, 0x2E];
+    reset_scan();
+    scan(words13);
+    print(37118);                   // 0x90FE
+    if (g_emitted == 111) { print(37281); } else { print(37017); }
+
+    // ---------- Ф11 ----------
+    print(36879);                   // 0x900F
+    let words14: list<u32> = [0x35, 0x7673, 0x7572, 0x31, 0x6574, 0x7566, 0x6176, 0x6572, 0x2E];
+    reset_scan();
+    scan(words14);
+    print(37119);                   // 0x90FF
+    if (g_emitted == 134) { print(37282); } else { print(37017); }
+
+    // ---------- Ф12 ----------
+    print(36880);                   // 0x9010
+    let words15: list<u32> = [0x35, 0x7673, 0x7572, 0x34, 0x6574, 0x7566, 0x6176, 0x7467, 0x38, 0x7673, 0x6572, 0x2E];
+    reset_scan();
+    scan(words15);
+    print(37105);                   // 0x90F1 (в оригинале переиспользован)
+    if (g_emitted == 168) { print(37283); } else { print(37017); }
+
+    // ---------- Ф13 ----------
+    print(36881);                   // 0x9011
+    let words16: list<u32> = [0x37, 0x6461, 0x32, 0x7573, 0x31, 0x6574, 0x2E];
+    reset_scan();
+    scan(words16);
+    print(37109);                   // 0x90F5
+    if (g_emitted == 186) { print(37284); } else { print(37017); }
+    if (g_oppend == 0) { print(37285); } else { print(37017); }
+
+    write_report();
+    print(37232);                   // 0x9170 — артефакт записан
+    print(g_token);
+    print(g_node);
+    print(g_error);
+}

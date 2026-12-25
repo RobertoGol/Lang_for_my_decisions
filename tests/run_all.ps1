@@ -180,8 +180,8 @@ try {
         if ($g3 -eq $e3) { Ok 'stage1_lexer (ctos-bc золотой вектор)' }
         else { Bad 'stage1_lexer (ctos-bc: байты разошлись с эталоном)' }
     }
-    # ST-2.2/ST-2.3: парсер и кодогенератор стадии-1 — золотые векторы (VM MiniOS)
-    foreach ($p in @('stage1_parser', 'stage1')) {
+    # ST-2.2/ST-2.3/ST-4.4: парсер, кодогенератор и selftest-порт стадии-1 — золотые векторы (VM MiniOS)
+    foreach ($p in @('stage1_parser', 'stage1', 'stage1_selftest')) {
         if (Want $p) {
             $o = Join-Path $WORK ($p + '.ctos')
             & $KINIC build ("bootstrap/${p}.vc") --backend ctos-bc -o $o | Out-Null

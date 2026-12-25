@@ -568,7 +568,7 @@
 - [x] ST-4.1 Параметры и возвращаемые значения fn (acceptance: тест) — бэкенд ctos-bc v1 (фаза M, bootlog_bc)
 - [x] ST-4.2 Сравнение переменных (не только с литералом) (acceptance: тест) — a<b/a>b циклами вычитания в ctos-bc; VM-тесты lt/list
 - [x] ST-4.3 Циклы без рекурсии (while) (acceptance: тест) — бэкенд ctos-bc v1 (фаза M)
-- [ ] ST-4.4 Port stage1_selftest MiniOS на KINII-S целиком (acceptance: зелёный в VM)
+- [x] ST-4.4 Port stage1_selftest MiniOS на KINII-S целиком (acceptance: зелёный в VM) — bootstrap/stage1_selftest.vc (все 16 фаз Ф1–Ф13, скан/патч/отчёт как в оригинале); VM: LOG-маркеры 75/75 == оригиналу, артефакт байт-в-байт (231 B, sha256 006c6227…)
 
 ### ST-5 Снятие искусственных лимитов
 - [x] ST-5.1 Убрать «16 слов» (acceptance: программа из 100 слов собирается) — у нашего stage1 лимита 16 нет (списки; кап блока бэкенда 256): программа ровно 100 слов собрана stage1 и работает в VM (WORK_CELL=48)
