@@ -146,6 +146,26 @@ if want "bootlog_bc"; then
     bad "bootlog_bc (ctos-bc: сборка или байты разошлись с эталоном)"
   fi
 fi
+# ST-2.1: лексер стадии-1 на KINII-S — золотой вектор (поведение — VM MiniOS)
+if want "stage1_lexer"; then
+  if "$KINIC" build bootstrap/stage1_lexer.vc --backend ctos-bc -o "$WORK/stage1_lexer.ctos" >/dev/null 2>&1 &&
+     cmp -s "$WORK/stage1_lexer.ctos" tests/expected/stage1_lexer.ctos; then
+    ok "stage1_lexer (ctos-bc золотой вектор)"
+  else
+    bad "stage1_lexer (ctos-bc: сборка или байты разошлись с эталоном)"
+  fi
+fi
+# ST-2.2/ST-2.3: парсер и кодогенератор стадии-1 — золотые векторы (поведение — VM MiniOS)
+for _p in stage1_parser stage1; do
+  if want "$_p"; then
+    if "$KINIC" build "bootstrap/${_p}.vc" --backend ctos-bc -o "$WORK/${_p}.ctos" >/dev/null 2>&1 &&
+       cmp -s "$WORK/${_p}.ctos" "tests/expected/${_p}.ctos"; then
+      ok "${_p} (ctos-bc золотой вектор)"
+    else
+      bad "${_p} (ctos-bc: сборка или байты разошлись с эталоном)"
+    fi
+  fi
+done
 # ST-2.4: ctos-bc списки и sys-поток — золотые векторы (поведение — VM MiniOS)
 for _p in ctos_list ctos_sys_stream; do
   if want "$_p"; then

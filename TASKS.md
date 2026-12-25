@@ -554,9 +554,9 @@
 - [x] ST-1.2 Таблица соответствия stage0-конструкций ↔ KINII-S (acceptance: set static→global let и т.д.) — таблица в той же главе SPEC
 
 ### ST-2 Компилятор на KINII-S, инкрементально
-- [ ] ST-2.1 Лексер слов в KINII-S (acceptance: VM-тест лексера)
-- [ ] ST-2.2 Парсер подмножества (acceptance: AST-тесты)
-- [ ] ST-2.3 Codegen в CTOS-байткод (acceptance: hello собирается stage1 и работает в VM)
+- [x] ST-2.1 Лексер слов в KINII-S (acceptance: VM-тест лексера) — bootstrap/stage1_lexer.vc; VM: чистый/неизвестное слово/все ключевые слова
+- [x] ST-2.2 Парсер подмножества (acceptance: AST-тесты) — bootstrap/stage1_parser.vc (токены→IR, стек групп, коды ошибок 1/2/3/5/6/7/8); VM: 10 тестов IR+ошибок
+- [x] ST-2.3 Codegen в CTOS-байткод (acceptance: hello собирается stage1 и работает в VM) — bootstrap/stage1.vc; VM: hello→.out (заголовок+CRC честные), собранная программа: WORK_CELL=6, TERM
 - [x] ST-2.4 Сисколлы ввода исходника (FILE_GET поток) (acceptance: программа >1 экрана слов) — sys.call/stream_*/eof в ctos-bc; VM-тест: 20 слов через FILE_GET, сумма точна (probe ctos_sys_stream)
 
 ### ST-3 Bootstrap-цепочка

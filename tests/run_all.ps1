@@ -171,6 +171,26 @@ try {
         if ($got -eq $exp) { Ok 'bootlog_bc (ctos-bc золотой вектор)' }
         else { Bad 'bootlog_bc (ctos-bc: байты разошлись с эталоном)' }
     }
+    # ST-2.1: лексер стадии-1 на KINII-S — золотой вектор (поведение — VM MiniOS)
+    if (Want 'stage1_lexer') {
+        $lx = Join-Path $WORK 'stage1_lexer.ctos'
+        & $KINIC build 'bootstrap/stage1_lexer.vc' --backend ctos-bc -o $lx | Out-Null
+        $g3 = (Get-FileHash $lx -Algorithm SHA256).Hash
+        $e3 = (Get-FileHash 'tests/expected/stage1_lexer.ctos' -Algorithm SHA256).Hash
+        if ($g3 -eq $e3) { Ok 'stage1_lexer (ctos-bc золотой вектор)' }
+        else { Bad 'stage1_lexer (ctos-bc: байты разошлись с эталоном)' }
+    }
+    # ST-2.2/ST-2.3: парсер и кодогенератор стадии-1 — золотые векторы (VM MiniOS)
+    foreach ($p in @('stage1_parser', 'stage1')) {
+        if (Want $p) {
+            $o = Join-Path $WORK ($p + '.ctos')
+            & $KINIC build ("bootstrap/${p}.vc") --backend ctos-bc -o $o | Out-Null
+            $g4 = (Get-FileHash $o -Algorithm SHA256).Hash
+            $e4 = (Get-FileHash ("tests/expected/${p}.ctos") -Algorithm SHA256).Hash
+            if ($g4 -eq $e4) { Ok "${p} (ctos-bc золотой вектор)" }
+            else { Bad "${p} (ctos-bc: байты разошлись с эталоном)" }
+        }
+    }
     # ST-2.4: ctos-bc списки и sys-поток — золотые векторы (поведение — VM MiniOS)
     foreach ($p in @('ctos_list', 'ctos_sys_stream')) {
         if (Want $p) {

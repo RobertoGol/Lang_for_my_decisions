@@ -1,0 +1,304 @@
+// ===================================================================
+// stage1_parser — парсер компилятора стадии-1 на KINII-S (ST-2.2).
+// Вход: поток слов (FILE_GET), как в лексере. Парсер повторяет
+// классификацию stage1_lexer (classify), складывает токены в списки
+// и одним проходом собирает IR (промежуточное представление) —
+// три параллельных списка: ops[] (код инструкции), a1[], a2[].
+//
+// Коды инструкций IR = опкоды VM, где возможно:
+//   1 INIT(1B) · 16 ALLOC_ST(1B) · 21 CONST a1=v(5B)
+//   18 LOAD a1=режим a2=v(6B) · 85 STORE_AT a1=адрес(5B)
+//   3 CALL a1=адрес после патча (до — номер fn, a2=позиция)(5B)
+//   6 JZ a1=цель(5B) · 7 JMP a1=цель(5B) · 4 RET(1B) · 5 TERM(1B)
+// Парсер честно считает bytepos (старт 20 — заголовок v1.1).
+//
+// Семантика — stage1_compiler.kt (Scan_Word_Loop): 'ad/su/eq/gt/lt'
+// ставят pending-режим LOAD, следующий литерал его потребляет;
+// 'ru' ждёт номер функции-литерал; 'if' эмитит JZ сразу, 'es' — JMP.
+// Честное отличие от stage1 (зафиксировано): вместо 2 фиксированных
+// слотов патча и схождения всех целей на TERM — стек скобочных
+// групп: JZ патчится на начало else-тела или за if-группу, JMP —
+// за else-группу. if/es требуют скобочных тел { } (подмножество).
+//
+// Коды ошибок (fail, позиция — индекс токена):
+//   1 неизвестное слово (лексер 254) · 2 закрытие при пустом стеке
+//   3 незакрытая группа в конце (или if/es без { })
+//   5 'ru' на несуществующую функцию · 6 оператор без литерала
+//   7 'ru' без номера · 8 'es' без предшествующего if
+// Вывод для VM-теста: fail, fpos, [fn_count, fn_entries..., ir_len,
+// тройки (op,a1,a2)...]. При fail!=0 IR не печатается (fail-fast).
+// ===================================================================
+
+let g_toks: list<u32> = [];
+let g_vals: list<u32> = [];
+let g_ops: list<u32> = [];
+let g_a1: list<u32> = [];
+let g_a2: list<u32> = [];
+let g_fn: list<u32> = [];
+let g_brace: list<u32> = [];      // виды групп: 1 plain, 2 if, 3 else
+let g_bsite: list<u32> = [];      // IR-индекс JZ/JMP группы (0 = нет)
+let g_fail: u32 = 0;
+let g_fpos: u32 = 0;
+let g_bytepos: u32 = 20;
+let g_pendop: u32 = 0;
+let g_pendru: u32 = 0;
+let g_paren: u32 = 0;
+let g_await_if: u32 = 0;
+let g_await_else: u32 = 0;
+let g_last_if_site: u32 = 0;
+let g_else_site: u32 = 0;
+let g_pendif: u32 = 0;
+let g_pendif_site: u32 = 0;
+
+fn classify(w: u32) -> u32 {
+    if (w == 0x23) { return 1; }       // '#': препроцессор -> OP_INIT
+    if (w == 0x6573) { return 2; }     // 'se': set
+    if (w == 0x7473) { return 3; }     // 'st': static
+    if (w == 0x7566) { return 4; }     // 'fu': function
+    if (w == 0x6669) { return 5; }     // 'if'
+    if (w == 0x7365) { return 6; }     // 'es': else
+    if (w == 0x7572) { return 7; }     // 'ru': run
+    if (w == 0x7165) { return 8; }     // 'eq'
+    if (w == 0x7467) { return 9; }     // 'gt'
+    if (w == 0x746C) { return 10; }    // 'lt'
+    if (w == 0x6461) { return 11; }    // 'ad'
+    if (w == 0x7573) { return 12; }    // 'su'
+    if (w == 0x7673) { return 13; }    // 'sv'
+    if (w == 0x6176) { return 14; }    // 'va'
+    if (w == 0x6572) { return 15; }    // 're': return
+    if (w == 0x6574) { return 16; }    // 'te': terminate
+    if (w == 0x7B) { return 17; }      // '{'
+    if (w == 0x7D) { return 18; }      // '}'
+    if (w == 0x28) { return 19; }      // '('
+    if (w == 0x29) { return 20; }      // ')'
+    if (w == 0x3B) { return 21; }      // ';'
+    if (w > 47) {                      // '0'..'9' — честный ряд литералов
+        if (!(w > 57)) {
+            return w - 48 + 200;
+        }
+    }
+    return 254;
+}
+
+fn fail(code: u32, pos: u32) -> u32 {
+    if (g_fail == 0) {
+        g_fail = code;
+        g_fpos = pos;
+    }
+    return 0;
+}
+
+// Эмиссия инструкции с размером; возвращает её IR-индекс.
+fn emit(kind: u32, a1: u32, a2: u32, size: u32) -> u32 {
+    g_ops.push(kind);
+    g_a1.push(a1);
+    g_a2.push(a2);
+    g_bytepos += size;
+    return g_ops.len() - 1;
+}
+
+fn set_fail(code: u32, pos: u32) {
+    if (g_fail == 0) {
+        g_fail = code;
+        g_fpos = pos;
+    }
+}
+
+app_entry {
+    // ---------- лексер: слова -> токены ----------
+    while (sys.eof() == 0) {
+        sys.call(311);
+        if (sys.eof() == 0) {
+            let w: u32 = sys.stream_word();
+            if (w == 46) { break; }
+            let c: u32 = classify(w);
+            g_toks.push(c);
+            if (c > 199) { g_vals.push(c - 200); }
+            else { g_vals.push(0); }
+        }
+    }
+
+    // ---------- парсер: токены -> IR ----------
+    let i: u32 = 0;
+    while (i < g_toks.len()) {
+        if (g_fail == 0) {
+            let t: u32 = g_toks[i];
+            let is_lit: u32 = 0;
+            if (t > 199) {
+                if (!(t > 209)) { is_lit = 1; }
+            }
+
+            // pending if: следующий токен не 'es' -> JZ за группу
+            if (g_pendif == 1) {
+                if (!(t == 6)) {
+                    g_a1[g_pendif_site] = g_bytepos;
+                    g_pendif = 0;
+                }
+            }
+
+            // pending оператор/'ru' обязан съесть литерал следующим
+            if (is_lit == 0) {
+                if (g_pendop > 0) { set_fail(6, i); }
+                if (g_pendru == 1) { set_fail(7, i); }
+            }
+
+            // await_if: допустимы литерал, операторы 8..12 и '{'
+            if (g_fail == 0) {
+                if (g_await_if == 1) {
+                    let ok_if: u32 = 0;
+                    if (t == 17) { ok_if = 1; }
+                    if (t > 7) {
+                        if (!(t > 12)) { ok_if = 1; }
+                    }
+                    if (is_lit == 1) { ok_if = 1; }
+                    if (ok_if == 0) { set_fail(3, i); }
+                }
+                if (g_await_else == 1) {
+                    if (!(t == 17)) { set_fail(3, i); }
+                }
+            }
+
+            if (g_fail == 0) {
+                if (is_lit == 1) {
+                    let d: u32 = g_vals[i];
+                    if (g_pendru == 1) {
+                        emit(3, d, i, 5);
+                        g_pendru = 0;
+                    } else if (g_pendop > 0) {
+                        emit(18, g_pendop, d, 6);
+                        g_pendop = 0;
+                    } else {
+                        emit(21, d, 0, 5);
+                    }
+                } else if (t == 1) {
+                    emit(1, 0, 0, 1);
+                } else if (t == 2) {
+                    emit(16, 0, 0, 1);
+                } else if (t == 3) {
+                    emit(16, 0, 0, 1);
+                } else if (t == 4) {
+                    g_fn.push(g_bytepos);
+                } else if (t == 5) {
+                    g_last_if_site = emit(6, 0, 0, 5);
+                    g_await_if = 1;
+                } else if (t == 6) {
+                    if (g_pendif == 0) {
+                        set_fail(8, i);
+                    } else {
+                        g_else_site = emit(7, 0, 0, 5);
+                        g_a1[g_pendif_site] = g_bytepos;
+                        g_pendif = 0;
+                        g_await_else = 1;
+                    }
+                } else if (t == 7) {
+                    g_pendru = 1;
+                } else if (t == 8) {
+                    g_pendop = 22;
+                } else if (t == 9) {
+                    g_pendop = 26;
+                } else if (t == 10) {
+                    g_pendop = 27;
+                } else if (t == 11) {
+                    g_pendop = 20;
+                } else if (t == 12) {
+                    g_pendop = 23;
+                } else if (t == 13) {
+                    emit(85, 15732721, 0, 5);
+                } else if (t == 14) {
+                    emit(18, 25, 15732721, 6);
+                } else if (t == 15) {
+                    emit(4, 0, 0, 1);
+                } else if (t == 16) {
+                    emit(5, 0, 0, 1);
+                } else if (t == 17) {
+                    if (g_await_else == 1) {
+                        g_brace.push(3);
+                        g_bsite.push(g_else_site);
+                        g_await_else = 0;
+                    } else if (g_await_if == 1) {
+                        g_brace.push(2);
+                        g_bsite.push(g_last_if_site);
+                        g_await_if = 0;
+                    } else {
+                        g_brace.push(1);
+                        g_bsite.push(0);
+                    }
+                } else if (t == 18) {
+                    if (g_brace.len() == 0) {
+                        set_fail(2, i);
+                    } else {
+                        let kind: u32 = g_brace.pop();
+                        let site: u32 = g_bsite.pop();
+                        if (kind == 2) {
+                            g_pendif = 1;
+                            g_pendif_site = site;
+                        }
+                        if (kind == 3) {
+                            g_a1[site] = g_bytepos;
+                        }
+                    }
+                } else if (t == 19) {
+                    g_paren += 1;
+                } else if (t == 20) {
+                    if (g_paren == 0) { set_fail(2, i); }
+                    else { g_paren -= 1; }
+                } else if (t == 21) {
+                } else {
+                    set_fail(1, i);
+                }
+            }
+        }
+        i += 1;
+    }
+
+    // ---------- хвост: проверки конца и патч CALL ----------
+    if (g_fail == 0) {
+        if (g_pendop > 0) { set_fail(6, g_toks.len()); }
+        if (g_pendru == 1) { set_fail(7, g_toks.len()); }
+        if (g_await_if == 1) { set_fail(3, g_toks.len()); }
+        if (g_await_else == 1) { set_fail(3, g_toks.len()); }
+        if (!(g_brace.len() == 0)) { set_fail(3, g_toks.len()); }
+        if (!(g_paren == 0)) { set_fail(3, g_toks.len()); }
+    }
+    if (g_fail == 0) {
+        if (g_pendif == 1) {
+            g_a1[g_pendif_site] = g_bytepos;
+            g_pendif = 0;
+        }
+        let j: u32 = 0;
+        while (j < g_ops.len()) {
+            if (g_ops[j] == 3) {
+                let n: u32 = g_a1[j];
+                if (n == 0) { set_fail(5, g_a2[j]); }
+                if (!(n > g_fn.len())) {
+                    if (g_fail == 0) {
+                        g_a1[j] = g_fn[n - 1];
+                    }
+                } else {
+                    set_fail(5, g_a2[j]);
+                }
+            }
+            j += 1;
+        }
+    }
+
+    // ---------- вывод результата ----------
+    print(g_fail);
+    print(g_fpos);
+    if (g_fail == 0) {
+        print(g_fn.len());
+        let k: u32 = 0;
+        while (k < g_fn.len()) {
+            print(g_fn[k]);
+            k += 1;
+        }
+        print(g_ops.len());
+        let m: u32 = 0;
+        while (m < g_ops.len()) {
+            print(g_ops[m]);
+            print(g_a1[m]);
+            print(g_a2[m]);
+            m += 1;
+        }
+    }
+}
