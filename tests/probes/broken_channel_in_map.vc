@@ -1,0 +1,6 @@
+// Канал нельзя положить в словарь значением: значения копируются (K2003).
+app_entry {
+    let c1: channel<u32> = channel();
+    let m: map<string, channel<u32>> = ["k": c1];
+    print(m.size);
+}

@@ -1004,6 +1004,11 @@ private:
                                                  expr_type_of(lit->kids[i + 1].get()).get(),
                                                  lit->kids[i + 1]->span, "значение");
                             }
+                        } else if (declared->kind == Type::Map &&
+                                   st->init->kind == Expr::ListLit &&
+                                   st->init->kids.empty()) {
+                            // Пустой [] с объявленным типом словаря — пустой
+                            // словарь (раньше: путанный K2003 list<неизвестно>).
                         } else {
                             check_expr_assignable(declared.get(), st->init.get(),
                                                   st->init->span);
@@ -1368,10 +1373,17 @@ private:
                         b.emit();
                     } else if (sym) {
                         // T-1: присваивание по разрешённым типам (раньше
-                        // несоответствие молча текло в g++).
-                        check_expr_assignable(sym->type.get(),
-                                              e->kids[1].get(),
-                                              e->kids[1]->span);
+                        // несоответствие молча текло в g++). Пустой [] в
+                        // map-переменную — пустой словарь, а не список.
+                        const TypePtr sym_t = sym->type;
+                        const bool empty_map =
+                            sym_t && sym_t->kind == Type::Map &&
+                            e->kids[1]->kind == Expr::ListLit &&
+                            e->kids[1]->kids.empty();
+                        if (!empty_map)
+                            check_expr_assignable(sym->type.get(),
+                                                  e->kids[1].get(),
+                                                  e->kids[1]->span);
                     } else if (!is_known_root(dst->text)) {
                         reference(dst->text, dst->span);
                     }
@@ -1393,6 +1405,16 @@ private:
                         b.emit();
                     } else if (base && base->type &&
                                base->type->kind == Type::Map) {
+                        if (base->type->val &&
+                            base->type->val->kind == Type::Channel &&
+                            expr_type_of(e->kids[1].get())->kind ==
+                                Type::Channel) {
+                            dg_.error("K2003",
+                                      "канал нельзя записать в словарь: значения словаря копируются, а каналы — нет",
+                                      e->kids[1]->span)
+                                .hint("каналы живут в переменных и передаются параметрами функций")
+                                .emit();
+                        }
                         check_assignable(base->type->elem.get(),
                                          expr_type_of(dst->kids[1].get()).get(),
                                          dst->kids[1]->span, "ключ");
@@ -1421,6 +1443,16 @@ private:
                         }
                     }
                     walk_expr(dst); // Member: проверка поля; Index: проверка базы
+                    // L-12: запись канала в элемент списка копирует — нельзя.
+                    if (expr_type_of(dst)->kind == Type::Channel &&
+                        expr_type_of(e->kids[1].get())->kind ==
+                            Type::Channel) {
+                        dg_.error("K2003",
+                                  "канал нельзя записать в элемент списка: элементы копируются, а каналы — нет",
+                                  e->kids[1]->span)
+                            .hint("каналы живут в переменных и передаются параметрами функций")
+                            .emit();
+                    } else
                     // Тип поля/элемента против записываемого (T-1).
                     check_expr_assignable(expr_type_of(dst).get(),
                                           e->kids[1].get(),
@@ -1696,7 +1728,17 @@ private:
                                     check_expr_assignable(et.get(), e->kids[ai + 1].get(),
                                                           e->kids[ai + 1]->span);
                             };
-                            if (meth == "len" || meth == "pop" || meth == "clear" || meth == "sort")
+                            if (et && et->kind == Type::Channel &&
+                                (meth == "push" || meth == "contains" ||
+                                 meth == "pop" || meth == "sort" ||
+                                 meth == "join")) {
+                                dg_.error("K2003",
+                                          "метод '" + meth +
+                                              "' недоступен для списка каналов: канал нельзя копировать",
+                                          callee->span)
+                                    .hint("каналы живут в переменных и передаются параметрами функций")
+                                    .emit();
+                            } else if (meth == "len" || meth == "pop" || meth == "clear" || meth == "sort")
                                 want_args(0, "0 аргументов");
                             else if (meth == "push" || meth == "contains") {
                                 if (want_args(1, "1 аргумент (элемент)")) want_elem(0);
@@ -1739,11 +1781,24 @@ private:
                             };
                             if (meth == "contains" || meth == "remove") {
                                 if (want_args(1, "1 аргумент (ключ)")) want_key(0);
+                            } else if (meth == "values" && vt &&
+                                       vt->kind == Type::Channel) {
+                                dg_.error("K2003",
+                                          "values() словаря каналов недоступен: значения копируются в список, а каналы — нет",
+                                          callee->span)
+                                    .hint("читайте каналы по ключам через переменные")
+                                    .emit();
                             } else if (meth == "keys" || meth == "values" ||
                                        meth == "size" || meth == "len") {
                                 want_args(0, "0 аргументов");
                             } else if (meth == "get_or") {
-                                if (want_args(2, "2 аргумента (ключ, значение по умолчанию)")) {
+                                if (vt && vt->kind == Type::Channel) {
+                                    dg_.error("K2003",
+                                              "get_or() словаря каналов недоступен: значение возвращается по копии, а канал копировать нельзя",
+                                              callee->span)
+                                        .hint("читайте каналы по ключам через переменные")
+                                        .emit();
+                                } else if (want_args(2, "2 аргумента (ключ, значение по умолчанию)")) {
                                     want_key(0);
                                     if (vt && vt->kind != Type::Unknown)
                                         check_expr_assignable(
@@ -2093,6 +2148,17 @@ private:
                             .emit();
                     }
                 }
+                // L-12: канал в список-литерал копируется — нельзя (K2003).
+                for (const auto& k : e->kids) {
+                    if (expr_type_of(k.get())->kind == Type::Channel) {
+                        dg_.error("K2003",
+                                  "канал нельзя положить в список: элементы списка копируются, а каналы — нет",
+                                  k->span)
+                            .hint("каналы живут в переменных и передаются параметрами функций")
+                            .emit();
+                        break;
+                    }
+                }
                 break;
             }
             case Expr::MapLit: {
@@ -2109,6 +2175,17 @@ private:
                     if (vref->kind == Type::Unknown) vref = vt;
                     else check_assignable(vref.get(), vt.get(),
                                           e->kids[i + 1]->span, "значение");
+                }
+                // L-12: канал значением словаря копируется — нельзя (K2003).
+                for (size_t i = 1; i < e->kids.size(); i += 2) {
+                    if (expr_type_of(e->kids[i].get())->kind == Type::Channel) {
+                        dg_.error("K2003",
+                                  "канал нельзя положить в словарь: значения словаря копируются, а каналы — нет",
+                                  e->kids[i]->span)
+                            .hint("каналы живут в переменных и передаются параметрами функций")
+                            .emit();
+                        break;
+                    }
                 }
                 break;
             }

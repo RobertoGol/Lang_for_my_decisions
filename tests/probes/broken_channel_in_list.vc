@@ -1,0 +1,6 @@
+// Канал нельзя положить в список: элементы списка копируются (K2003).
+app_entry {
+    let c1: channel<u32> = channel();
+    let cs: list<channel<u32>> = [];
+    cs.push(c1);
+}

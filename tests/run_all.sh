@@ -119,6 +119,8 @@ diag_expect broken_map_bad_prop K2007 1
 diag_expect broken_bare_method_len K2007 1
 diag_expect broken_chained_size_prop K2007 1
 diag_expect broken_map_method_arg K2003 1
+diag_expect broken_channel_in_list K2003 1
+diag_expect broken_channel_in_map K2003 1
 diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1

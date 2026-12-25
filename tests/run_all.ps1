@@ -135,6 +135,8 @@ try {
     DiagExpect 'broken_bare_method_len' 'K2007' 1
     DiagExpect 'broken_chained_size_prop' 'K2007' 1
     DiagExpect 'broken_map_method_arg' 'K2003' 1
+    DiagExpect 'broken_channel_in_list' 'K2003' 1
+    DiagExpect 'broken_channel_in_map' 'K2003' 1
     DiagExpect 'broken_lambda_selfref' 'K2025' 1
     DiagExpect 'broken_channel_type' 'K2003' 1
     DiagExpect 'broken_channel_copy' 'K2003' 1

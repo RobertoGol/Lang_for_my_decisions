@@ -1,0 +1,9 @@
+// Пустой [] с объявленным типом словаря — пустой словарь (и в let, и в присваивании).
+app_entry {
+    let m: map<string, u32> = [];
+    print(m.size);
+    m["a"] = 1;
+    print(m.size);
+    m = [];
+    print(m.size);
+}
