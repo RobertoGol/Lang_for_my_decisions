@@ -113,6 +113,11 @@ diag_expect broken_char_literal K0012 1
 diag_expect broken_async K1018 1
 diag_expect broken_string_method K3001 1
 diag_expect broken_lambda_capture K2025 1
+diag_expect broken_list_size_prop K2007 1
+diag_expect broken_string_size_prop K2007 1
+diag_expect broken_map_bad_prop K2007 1
+diag_expect broken_bare_method_len K2007 1
+diag_expect broken_chained_size_prop K2007 1
 diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1

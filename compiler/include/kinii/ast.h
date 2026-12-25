@@ -58,6 +58,7 @@ struct Expr {
     std::vector<std::unique_ptr<Stmt>> body;      // Lambda: тело
     bool callee_is_var = false;                   // Call: вызываемая переменная, не fn (ставит sema)
     bool callee_is_fn = false;                    // Call: вызываемое значение с Fn-типом (fs[i], h.f) — L-5
+    bool member_as_callee = false;                // Member: это callee вызова (метод), не свойство — ставит Call-обход sema                    // Call: вызываемое значение с Fn-типом (fs[i], h.f) — L-5
     // S-5.2: Index по словарю в позиции чтения — отсутствующий ключ это
     // panic (kn::map_at), а не молчаливый 0. Ставит sema; plain `=`-цель
     // остаётся вставкой (unchecked operator[]).

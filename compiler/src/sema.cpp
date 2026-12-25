@@ -16,6 +16,47 @@
 
 namespace kinii {
 
+// TypeExpr из выведенного Type — только для write-back в Let без аннотации.
+// Кодогенератор регистрирует карты (map_vars_) по аннотации s->type:
+// без write-back inferred-карта не попадала в реестр, и m.size (валиден по
+// SPEC) умирало в g++ на .kn__size. Неподдерживаемые виды -> nullptr (auto).
+static TypeP type_expr_of(const TypePtr& t) {
+    if (!t) return nullptr;
+    auto named = [](const std::string& n) {
+        auto te = std::make_unique<TypeExpr>();
+        te->kind = TypeExpr::Named;
+        te->name = n;
+        return te;
+    };
+    switch (t->kind) {
+        case Type::Bool: return named("bool");
+        case Type::Char: return named("char");
+        case Type::String: return named("string");
+        case Type::Int: return named(t->name.empty() ? "i64" : t->name);
+        case Type::Struct:
+        case Type::Enum: return named(t->name);
+        case Type::List: {
+            TypeP e = type_expr_of(t->elem);
+            if (!e) return nullptr;
+            auto te = std::make_unique<TypeExpr>();
+            te->kind = TypeExpr::List;
+            te->elem = std::move(e);
+            return te;
+        }
+        case Type::Map: {
+            TypeP k = type_expr_of(t->elem);
+            TypeP v = type_expr_of(t->val);
+            if (!k || !v) return nullptr;
+            auto te = std::make_unique<TypeExpr>();
+            te->kind = TypeExpr::Map;
+            te->elem = std::move(k);
+            te->val = std::move(v);
+            return te;
+        }
+        default: return nullptr;
+    }
+}
+
 Symbol* Scope::find(const std::string& name) {
     Scope* s = this;
     while (s) {
@@ -867,6 +908,16 @@ private:
                         auto tit = out_.top_decls.find(s.name);
                         if (tit != out_.top_decls.end() && same_decl(tit->second))
                             tit->second.type = init_t;
+                        // Write-back типа карты/списка в объявление: иначе
+                        // кодогенератор не регистрирует inferred-карту в
+                        // map_vars_, и валидное m.size умирает в g++.
+                        if (init_t && (init_t->kind == Type::Map ||
+                                       init_t->kind == Type::List)) {
+                            // st — constStmt*: дерево в анализе принадлежит
+                            // sema, write-back — её же результат.
+                            if (TypeP te = type_expr_of(init_t))
+                                const_cast<Stmt*>(st)->type = std::move(te);
+                        }
                     } else {
                         auto lit_value = [](const std::string& txt,
                                             unsigned long long& v) -> bool {
@@ -1433,6 +1484,11 @@ private:
                 break;
             }
             case Expr::Call: {
+                // Member в позиции callee — вызов метода, а не свойство:
+                // Member-обход не должен дублировать ошибку Call-обхода.
+                if (!e->kids.empty() && e->kids[0]->kind == Expr::Member)
+                    const_cast<Expr*>(e->kids[0].get())->member_as_callee =
+                        true;
                 walk_expr(e->kids[0].get());
                 const Expr* callee = e->kids[0].get();
                 if (callee->kind == Expr::Ident) {
@@ -1717,7 +1773,29 @@ private:
                         "replace", "split", "push", "pop", "clear", "sort",
                         "join", "get_or", "size", "keys", "values", "remove"};
                     if (kMethodNames.count(e->field)) {
-                        // метод: дальнейшая проверка — в Call-обходе
+                        // метод: дальнейшая проверка — в Call-обходе.
+                        // Но если этот Member НЕ callee (member_as_callee
+                        // не стоит) — имя метода употреблено как значение/
+                        // свойство на результате вызова: у .size кодогенератор
+                        // знает только переменные-словари, остальное умирало
+                        // в g++ (.kn__size). Честно отклоняем здесь.
+                        if (!e->member_as_callee) {
+                            TypePtr ot2 = expr_type_of(obj);
+                            if (ot2->kind == Type::List ||
+                                ot2->kind == Type::String ||
+                                ot2->kind == Type::Map) {
+                                dg_.error(
+                                        "K2007",
+                                        "у результата вызова нет свойства '" +
+                                            e->field + "'",
+                                        e->span)
+                                    .hint("сохраните результат в переменную "
+                                          "и работайте с ней: let r = "
+                                          "вызов(); r." +
+                                          e->field)
+                                    .emit();
+                            }
+                        }
                     } else {
                     TypePtr ot2 = expr_type_of(obj);
                     bool struct_has_field = false;
@@ -1767,6 +1845,37 @@ private:
                         }
                         walk_expr(obj);
                         break;
+                    }
+                    // Списки/строки свойств не имеют (размер — методом len()),
+                    // у словаря свойство ровно одно — size. Раньше это молча
+                    // проходило check и умирало в g++ (.kn__size): P0-5-класс.
+                    // Member здесь — не callee (метод-вызов отсечён флагом
+                    // member_as_callee и разбирается Call-обходом): у списка
+                    // и строки свойств нет вообще, у словаря — только size.
+                    if (ot->kind == Type::List && !e->member_as_callee) {
+                        dg_.error("K2007",
+                                  "у списка нет свойства '" + e->field + "'",
+                                  e->span)
+                            .hint("размер списка — " + obj->text +
+                                  ".len() (или len(" + obj->text + "))")
+                            .emit();
+                    }
+                    if (ot->kind == Type::String && !e->member_as_callee) {
+                        dg_.error("K2007",
+                                  "у строки нет свойства '" + e->field + "'",
+                                  e->span)
+                            .hint("длина строки — " + obj->text + ".len()")
+                            .emit();
+                    }
+                    if (ot->kind == Type::Map && !e->member_as_callee &&
+                        e->field != "size") {
+                        dg_.error("K2007",
+                                  "у словаря нет свойства '" + e->field + "'",
+                                  e->span)
+                            .hint("единственное свойство словаря — size "
+                                  "(число пар); ещё: contains(), keys(), "
+                                  "values(), remove()")
+                            .emit();
                     }
                     // Перечисление: вариант обязан существовать (T-6.3).
                     if (tsym && tsym->kind == Symbol::Enum) {

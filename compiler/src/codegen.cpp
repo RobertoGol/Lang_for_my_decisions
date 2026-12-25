@@ -1617,7 +1617,7 @@ std::string CodeGen::gen_expr(const Expr* e) {
                                 return "(" + var + ".count(" + arg + ") > 0)";
                             return var + ".erase(" + arg + ")";
                         }
-                        if (meth == "size") {
+                        if (meth == "size" || meth == "len") { // SPEC: x.len() — и для словаря
                             if (e->kids.size() != 1) {
                                 wrong_args("0 аргументов");
                                 return "0";
