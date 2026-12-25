@@ -52,6 +52,13 @@ let g_pendif_site: u32 = 0;
 
 fn classify(w: u32) -> u32 {
     if (w == 0x23) { return 1; }       // '#': препроцессор -> OP_INIT
+    if (w == 0x746573) { return 2; }     // 'set' (4-симв. слово, ST-5.2)
+    if (w == 0x74617473) { return 3; }     // 'stat' (4-симв. слово, ST-5.2)
+    if (w == 0x636E7566) { return 4; }     // 'func' (4-симв. слово, ST-5.2)
+    if (w == 0x65736C65) { return 6; }     // 'else' (4-симв. слово, ST-5.2)
+    if (w == 0x6E7572) { return 7; }     // 'run' (4-симв. слово, ST-5.2)
+    if (w == 0x6D726574) { return 16; }     // 'term' (4-симв. слово, ST-5.2)
+    if (w == 0x75746572) { return 15; }     // 'retu' (4-симв. слово, ST-5.2)
     if (w == 0x6573) { return 2; }     // 'se': set
     if (w == 0x7473) { return 3; }     // 'st': static
     if (w == 0x7566) { return 4; }     // 'fu': function

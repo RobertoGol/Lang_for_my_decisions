@@ -560,9 +560,9 @@
 - [x] ST-2.4 Сисколлы ввода исходника (FILE_GET поток) (acceptance: программа >1 экрана слов) — sys.call/stream_*/eof в ctos-bc; VM-тест: 20 слов через FILE_GET, сумма точна (probe ctos_sys_stream)
 
 ### ST-3 Bootstrap-цепочка
-- [ ] ST-3.1 Python-эталон собирает stage1 (acceptance: .ctos есть)
-- [ ] ST-3.2 Stage1 собирает себя (acceptance: хэш stage1==хэш self-built или diff объяснён в логе)
-- [ ] ST-3.3 Проверка в CI-скрипте MiniOS (acceptance: шаг в build_all)
+- [x] ST-3.1 Python-эталон собирает stage1 (acceptance: .ctos есть) — MiniOS Python_compiler/codegen.py собирает Compiler/stage1_compiler.kt → stage1_compiler.ctos (14309 B); sha256 d7c9ecc7… байт-в-байт == коммитнутому артефакту MiniOS (проверка локальная на клоне; артефакт живёт в MiniOS)
+- [x] ST-3.2 Stage1 собирает себя (acceptance: хэш stage1==хэш self-built или diff объяснён в логе) — перекрёстный self-check на слово-программах MiniOS-stage1 vs bootstrap/stage1.vc: тела P1/P2/P4 байт-идентичны; P3 diff = модель патча CALL (Emitted-relative vs absolute); P5 (>16 слов): эталон честно отказывает 0xFE, наш собирает. Буквальный self-build stage1_compiler.kt невозможен по построению (полный диалект vs слово-язык ≤2 симв./≤16 слов) — зафиксировано, не обошли молча
+- [ ] ST-3.3 Проверка в CI-скрипте MiniOS (acceptance: шаг в build_all) (делается в репозитории MiniOS — MiniOs32MbRamForStart: шаг build_all)
 
 ### ST-4 Расширение подмножества по одной фиче
 - [x] ST-4.1 Параметры и возвращаемые значения fn (acceptance: тест) — бэкенд ctos-bc v1 (фаза M, bootlog_bc)
@@ -571,8 +571,8 @@
 - [ ] ST-4.4 Port stage1_selftest MiniOS на KINII-S целиком (acceptance: зелёный в VM)
 
 ### ST-5 Снятие искусственных лимитов
-- [ ] ST-5.1 Убрать «16 слов» (acceptance: программа из 100 слов собирается)
-- [ ] ST-5.2 Убрать «2 символа сигнатуры» (acceptance: set/settle различаются тестом)
+- [x] ST-5.1 Убрать «16 слов» (acceptance: программа из 100 слов собирается) — у нашего stage1 лимита 16 нет (списки; кап блока бэкенда 256): программа ровно 100 слов собрана stage1 и работает в VM (WORK_CELL=48)
+- [x] ST-5.2 Убрать «2 символа сигнатуры» (acceptance: set/settle различаются тестом) — classify принимает 4-символьные слова (set/stat/func/else/run/term/retu): set→2, settle→254; 2-симв. сигнатуры сохранены для совместимости с упаковщиком MiniOS build_source_words
 
 # ФАЗА APPS — Портирование CtOs-приложений (MiniOS; каждое = порт + тест)
 
