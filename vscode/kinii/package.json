@@ -2,7 +2,7 @@
     "name": "kinii-language",
     "displayName": "KINII Language",
     "description": "Язык KINII (VOID-Core v3): подсветка синтаксиса, сниппеты, диагностика kinic (LSP)",
-    "version": "0.1.0",
+    "version": "1.0.0",
     "publisher": "kinii",
     "license": "MIT",
     "engines": {
