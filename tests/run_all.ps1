@@ -255,7 +255,6 @@ try {
     BuildExpect 'two_entries' 'K3002'
     BuildExpect 'no_entry' 'K4005'
     BuildExpect 'dead_forbidden' 'K3001'
-    BuildExpect 'chained_keys_reject' 'K3001'
 
     # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
     if (Want 'opt_dead_scope') {

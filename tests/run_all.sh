@@ -235,7 +235,6 @@ build_expect() { # файл код
 build_expect two_entries K3002
 build_expect no_entry K4005
 build_expect dead_forbidden K3001
-build_expect chained_keys_reject K3001
 
 # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
 if want opt_dead_scope; then

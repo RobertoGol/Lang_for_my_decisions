@@ -1,0 +1,13 @@
+// keys()/values()/get_or() на результате вызова и на индексе словаря:
+// типы K/V кодогенератор выводит decltype-ом базы (лямбда по значению).
+fn gm() -> map<string, u32> { return ["a": 1, "b": 2]; }
+app_entry {
+    print(gm().keys().len());
+    print(gm().values().len());
+    print(gm().get_or("a", 9));
+    print(gm().get_or("z", 9));
+    let outer: map<string, map<string, u32>> = ["x": gm()];
+    print(outer["x"].keys().len());
+    print(outer["x"].get_or("b", 0));
+    print(outer["x"].get_or("q", 7));
+}

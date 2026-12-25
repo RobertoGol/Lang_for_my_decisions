@@ -246,6 +246,13 @@ void CodeGen::scan_features(const Stmt* root) {
             if (freestanding_) need_panic_ = true; // N-3: bump
         }
         if (e->kind == Expr::MapLit) need_map_ = true;
+        // keys()/values() возвращают list — <vector> нужен и без литералов
+        // (чейнинг gm().keys() без единой list-переменной иначе не собирается).
+        if (e->kind == Expr::Call && !e->kids.empty() && e->kids[0] &&
+            e->kids[0]->kind == Expr::Member &&
+            (e->kids[0]->field == "keys" ||
+             e->kids[0]->field == "values"))
+            need_vector_ = true;
         if (e->kind == Expr::MapLit && freestanding_) {
             forbid_fs("словарь-литерал (map<K, V>) — своя куча в CtOs появится "
                       "отдельно", e->span);
@@ -1811,8 +1818,9 @@ std::string CodeGen::gen_expr(const Expr* e) {
                         return "kn::join_strings(" + mbase + ", " + margs[0] + ")";
                     }
                     // Методы словаря на выражении (на переменной их разбирает
-                    // блок map_vars_ выше — там есть типы K/V): size/remove
-                    // типам не нужны; keys/values/get_or — нужны, честно K3001.
+                    // блок map_vars_ выше — там есть типы K/V из объявления):
+                    // size/remove типам не нужны; keys/values/get_or берут
+                    // K/V decltype-ом базы (sema тип базы уже проверила).
                     if (meth == "size") {
                         if (!mwant(0)) return "0";
                         return "(" + mbase + ").size()";
@@ -1821,19 +1829,33 @@ std::string CodeGen::gen_expr(const Expr* e) {
                         if (!mwant(1)) return "0";
                         return "(" + mbase + ").erase(" + margs[0] + ")";
                     }
-                    if (meth == "keys" || meth == "values" ||
-                        meth == "get_or") {
-                        saw_error_ = true;
-                        dg_.error("K3001",
-                                  "метод '" + meth +
-                                      "' на результате вызова недоступен",
-                                  callee->span)
-                            .hint("типы K/V кодогенератор берёт из объявления "
-                                  "переменной: сохраните результат — "
-                                  "let mm = вызов(); mm." +
-                                  meth + "(...)")
-                            .emit();
-                        return "0";
+                    if (meth == "keys" || meth == "values") {
+                        if (!mwant(0)) return "0";
+                        const char* member =
+                            meth == "keys" ? "key_type" : "mapped_type";
+                        const char* field =
+                            meth == "keys" ? "first" : "second";
+                        // Параметр лямбды — по значению: decltype(mm) тогда
+                        // чистый T (у auto&& это T&&, ::key_type не сработает).
+                        return std::string(
+                                   "[&](auto mm) { std::vector<typename "
+                                   "decltype(mm)::") +
+                               member +
+                               "> r; for (const auto& kv : mm) "
+                               "r.push_back(kv." +
+                               field + "); return r; }(" +
+                               mbase + ")";
+                    }
+                    if (meth == "get_or") {
+                        if (!mwant(2)) return "0";
+                        return std::string(
+                                   "[&](auto mm) { auto it = mm.find(") +
+                               margs[0] +
+                               "); using VT = typename decltype(mm)::"
+                               "mapped_type; return it == mm.end() ? "
+                               "static_cast<VT>(" +
+                               margs[1] + ") : it->second; }(" +
+                               mbase + ")";
                     }
                 }
                 // Системные вызовы с точкой: console.print(...), sys.exit(...) и т.п.
