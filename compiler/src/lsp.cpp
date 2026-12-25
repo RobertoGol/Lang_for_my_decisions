@@ -9,6 +9,7 @@
 // файлы маленькие: это дешевле и честнее, чем диффать текст в C++.
 
 #include "kinii/diagnostic.h"
+#include "kinii/version.h" // D-4.3: версия из одного места
 #include "kinii/driver.h"
 #include "kinii/fmt.h"
 #include "kinii/lexer.h"
@@ -1413,7 +1414,7 @@ int run() {
                         "\"formattingProvider\":true,"
                         "\"referencesProvider\":true,"
                         "\"renameProvider\":true"
-                        "},\"serverInfo\":{\"name\":\"kinic\",\"version\":\"0.1.0\"}}");
+                        "},\"serverInfo\":{\"name\":\"kinic\",\"version\":\"" + std::string(kinii::kKiniiVersion) + "\"}}");
             continue;
         }
         if (name == "initialized") continue;

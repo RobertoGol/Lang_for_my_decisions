@@ -203,6 +203,18 @@ try {
         }
     }
     # M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
+    # DOC-3.1: learn-сниппеты собираются и печатают эталонный вывод
+    Get-ChildItem 'examples/learn/*.vc' | ForEach-Object {
+        $n = $_.BaseName
+        if (Want "learn_$n") {
+            $bin = Join-Path $WORK ($n + '.exe')
+            & $KINIC build $_.FullName -o $bin | Out-Null
+            $got = ((& $bin | Out-String).Trim())
+            $exp = ((Get-Content "tests/expected/learn_$n.out" -Raw).Trim())
+            if ($got -eq $exp) { Ok "learn_$n (сниппет компилируется и работает)" }
+            else { Bad "learn_$n (сборка или вывод разошлись с эталоном)" }
+        }
+    }
     if (Want 'ctos_mul_unsupported') {
         $badCtos = Join-Path $WORK 'bad.ctos'
         if (Test-Path $badCtos) { Remove-Item $badCtos }

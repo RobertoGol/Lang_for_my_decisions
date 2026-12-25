@@ -178,6 +178,19 @@ for _p in ctos_list ctos_sys_stream; do
   fi
 done
 # M-2: неподдерживаемое в ctos-bc — честный отказ на build, файла нет
+# DOC-3.1: learn-сниппеты собираются и печатают эталонный вывод
+for _f in examples/learn/*.vc; do
+  _n=$(basename "$_f" .vc)
+  if want "learn_$_n"; then
+    if "$KINIC" build "$_f" -o "$WORK/$_n" >/dev/null 2>&1 &&
+       "$WORK/$_n" > "$WORK/$_n.got" 2>/dev/null &&
+       cmp -s "$WORK/$_n.got" "tests/expected/learn_$_n.out"; then
+      ok "learn_$_n (сниппет компилируется и работает)"
+    else
+      bad "learn_$_n (сборка или вывод разошлись с эталоном)"
+    fi
+  fi
+done
 if want "ctos_mul_unsupported"; then
   rm -f "$WORK/bad.ctos"
   if "$KINIC" build tests/probes/ctos_mul_unsupported.vc --backend ctos-bc -o "$WORK/bad.ctos" >/dev/null 2>&1; then

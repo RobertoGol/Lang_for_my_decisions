@@ -20,6 +20,7 @@
 #include "kinii/optimizer.h"
 #include "kinii/parser.h"
 #include "kinii/sema.h"
+#include "kinii/version.h" // D-4.3: версия из одного места
 
 #include <algorithm>
 #include <cerrno>
@@ -1116,7 +1117,7 @@ int main(int argc, char** argv) {
 
     const std::string& cmd = positional[0];
     if (cmd == "version") {
-        std::cout << "kinic 0.1.0 (KINII / VOID-Core v3)\n";
+        std::cout << "kinic " << kinii::kKiniiVersion << " (KINII / VOID-Core v3)\n";
         return 0;
     }
     if (cmd == "help" || cmd == "--help" || cmd == "-h") {

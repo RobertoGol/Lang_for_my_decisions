@@ -1,0 +1,12 @@
+// Урок 04: списки и словари.
+app_entry {
+    let xs: list<u32> = [10, 20, 30];
+    xs.push(40);
+    print(xs.len());
+    print(xs[0] + xs[3]);
+    print(xs.contains(30));
+
+    let m: map<string, u32> = ["one": 1, "two": 2];
+    print(m["two"]);
+    print(m.get_or("three", 99));
+}

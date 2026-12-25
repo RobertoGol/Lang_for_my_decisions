@@ -94,12 +94,12 @@
 - [x] D-3.2 Записать решение: бэкенды `cpp` / `ctos-bc` / `freestanding`; stage0-язык MiniOS ≠ KINII, эталон VM (acceptance: таблица бэкендов в ADR)
 - [x] D-3.3 Записать отвергнутые альтернативы: три языка / переписать с нуля / Python как главный (acceptance: раздел «Отвергнутые» есть)
 - [x] D-3.4 Следствия для MiniOS: `.ctos` = байткод везде, feature-ветки смержить (acceptance: раздел «Следствия» есть)
-- [ ] D-3.5 Ссылку на ADR добавить в README обоих репозиториев (acceptance: D-6/R-фазой в MiniOS; в Lang — DOC-1)
+- [ ] D-3.5 Ссылку на ADR добавить в README обоих репозиториев (acceptance: D-6/R-фазой в MiniOS; в Lang — DOC-1) (Lang-часть закрыта DOC-1.1: ссылка на ADR-003 в README есть; MiniOS-часть — вне scope этого репо)
 
 ### D-4 Единая версия инструмента
 - [x] D-4.1 Инвентарь версий: kinic `0.1.0`, SPEC «v3» (это версия языка), ext был `0.3.0` (acceptance: список в ADR)
 - [x] D-4.2 Расширение `vscode/kinii/package.json`: `0.3.0` → `0.1.0` (acceptance: версии kinic и ext совпадают)
-- [ ] D-4.3 В MCP/compile-time единую константу версии (один источник, а не три строки в main/lsp/extension) (acceptance: `kinic version` и LSP serverInfo берут из одного места)
+- [x] D-4.3 В MCP/compile-time единую константу версии (один источник, а не три строки в main/lsp/extension) (acceptance: `kinic version` и LSP serverInfo берут из одного места) — сделано: единая константа `kinii::kKiniiVersion` в `compiler/include/kinii/version.h`; её берут `kinic version` и LSP serverInfo; версию VSCode-расширения сверять вручную при релизе
 
 ### D-5 Одно VS Code-расширение
 - [x] D-5.1 Удалить дубль `VScode_Extention/` (acceptance: папки нет, остался `vscode/kinii/`)
@@ -128,7 +128,7 @@
 ### H-3 Единая команда и порог
 - [x] H-3.1 Одна команда `bash tests/run_all.sh` из корня (acceptance: работает из любой чистой копии)
 - [x] H-3.2 Время прогона < 2 мин (acceptance: замер ~30 с, основная часть — сборка kinic)
-- [ ] H-3.3 Правило в README/CONTRIBUTING: красный харнесс = нельзя мержить (acceptance: DOC-1)
+- [x] H-3.3 Правило в README/CONTRIBUTING: красный харнесс = нельзя мержить (acceptance: DOC-1) — сделано: CONTRIBUTING.md, раздел «Тесты — красный харнесс = нельзя мержить»
 
 ### H-4 CI
 - [x] H-4.1 GitHub Actions Linux: g++ в чистой среде + `tests/run_all.sh` (acceptance: workflow в `.github/workflows/`, зелёный на пуше)
@@ -578,34 +578,34 @@
 
 - [x] A-1.1 bootlog на KINII: порт с .kt (acceptance: deps M-2) — bootstrap/bootlog.vc: полный порт CtOs/boot/bootlog.kt (журнал 256, валидация, 10 стадий, sysinfo, panic-зона) на KINII-S/ctos-bc; кап list-блоков бэкенда поднят 256→4096
 - [x] A-1.2 Трасса bootlog совпадает с эталоном (acceptance: M-3 вектор) — VM: LOG-маркеры порта 26/26 == прогону оригинала (Python codegen MiniOS); векторы M-3 как файлы — в MiniOS, локальная сверка с настоящим ctos_vm.py
-- [ ] A-2.1 apps: порт реестра 31 приложения (acceptance: deps A-1)
-- [ ] A-2.2 Тесты на 3 честных отказа (битая печать, APK без ART, Aquilum) (acceptance: сценарии зелёные)
-- [ ] A-3.1 explorer: порт дерева/корзины/поиска (acceptance: deps A-1)
-- [ ] A-3.2 Тесты из EXPLORER_SPEC (acceptance: все сценарии зелёные)
-- [ ] A-4.1 regedit: порт + тесты (acceptance: SPEC-сценарии)
-- [ ] A-5.1 settings: порт + тесты (acceptance: SPEC-сценарии)
-- [ ] A-6.1 terminal: порт командной таблицы (acceptance: SPEC-сценарии; cmd-совместимые имена — по TERMINAL_SPEC)
-- [ ] A-7.1 boot/panic-зоны: порт журналов (acceptance: тесты на [FAIL] изолированность)
-- [ ] A-8.1 kernel_sched/memmgr: решение — KINII-S или остаются C (acceptance: ADR дополнение; тесты в любом случае)
-- [ ] A-9.1 CtMusic MVP: локальная библиотека, список/поиск, без сети (acceptance: демо в VM/native; сетевые обещания из старого Readme запрещены scope fence)
+- [ ] A-2.1 apps: порт реестра 31 приложения (acceptance: deps A-1) (вне scope этого репо: здесь только язык — реестр/приложения живут в MiniOS)
+- [ ] A-2.2 Тесты на 3 честных отказа (битая печать, APK без ART, Aquilum) (acceptance: сценарии зелёные) (вне scope этого репо: сценарии — в MiniOS)
+- [ ] A-3.1 explorer: порт дерева/корзины/поиска (acceptance: deps A-1) (вне scope этого репо: приложение MiniOS)
+- [ ] A-3.2 Тесты из EXPLORER_SPEC (acceptance: все сценарии зелёные) (вне scope: EXPLORER_SPEC — в MiniOS)
+- [ ] A-4.1 regedit: порт + тесты (acceptance: SPEC-сценарии) (вне scope этого репо: приложение MiniOS)
+- [ ] A-5.1 settings: порт + тесты (acceptance: SPEC-сценарии) (вне scope этого репо: приложение MiniOS)
+- [ ] A-6.1 terminal: порт командной таблицы (acceptance: SPEC-сценарии; cmd-совместимые имена — по TERMINAL_SPEC) (вне scope этого репо: приложение MiniOS; TERMINAL_SPEC — в MiniOS)
+- [ ] A-7.1 boot/panic-зоны: порт журналов (acceptance: тесты на [FAIL] изолированность) (вне scope этого репо: boot/panic-зоны — в MiniOS; языковая часть [FAIL]-изоляции — A-1)
+- [ ] A-8.1 kernel_sched/memmgr: решение — KINII-S или остаются C (acceptance: ADR дополнение; тесты в любом случае) (решение — в MiniOS/ADR MiniOS; здесь только язык)
+- [ ] A-9.1 CtMusic MVP: локальная библиотека, список/поиск, без сети (acceptance: демо в VM/native; сетевые обещания из старого Readme запрещены scope fence) (вне scope этого репо: приложение MiniOS)
 
 # ФАЗА DOC — Документация как код
 
-- [ ] DOC-1.1 Новый README Lang: quickstart/сборка/hello/команды/ссылки SPEC+TASKS (acceptance: свежий клон→10 мин→hello; старый README «В твоем README...» — в legacy или удалён)
-- [ ] DOC-1.2 README MiniOS: статус по факту вместо каталога желаний (acceptance: каждое утверждение достижимо тестом/кодом)
-- [ ] DOC-2.1 Аудит каждого примера SPEC: компилируется ли (acceptance: список всех примеров; deps H-2)
-- [ ] DOC-2.2 Исправить/вырезать неработающее: page, handler без fn (F-6), @sys-подсказки, pipe-sort (до S-4), async (до L-11) (acceptance: `grep` по SPEC не находит мёртвых примеров)
-- [ ] DOC-3.1 Learn переписать: только компилирующиеся сниппеты (acceptance: каждый сниппет — файл в examples/learn + тест)
-- [ ] DOC-3.2 Старые Learn (ghost/&-/move) — в legacy с дисклеймером (acceptance: в Learn только живые)
-- [ ] DOC-4.1 Glossary KINII/CtOs/stage0/1/2/kinic/native — одна страница в обоих репо (acceptance: страница, ссылки)
-- [ ] DOC-5.1 CONTRIBUTING: протокол TASKS, харнесс, коммиты по ID (acceptance: файл; закрывает H-3.3)
+- [x] DOC-1.1 Новый README Lang: quickstart/сборка/hello/команды/ссылки SPEC+TASKS (acceptance: свежий клон→10 мин→hello; старый README «В твоем README...» — в legacy или удалён) — сделано: новый README (quickstart/сборка/hello/команды/бэкенды/ссылки); старая v2-голова → `legacy/README_v2.md`
+- [ ] DOC-1.2 README MiniOS: статус по факту вместо каталога желаний (acceptance: каждое утверждение достижимо тестом/кодом) (вне scope этого репо: репозиторий MiniOS)
+- [x] DOC-2.1 Аудит каждого примера SPEC: компилируется ли (acceptance: список всех примеров; deps H-2) — сделано: аудит всех ```-блоков SPEC; обе полные программы (node/isolate, decide) и блок §4 проходят `kinic check`, полные также собираются и запускаются
+- [x] DOC-2.2 Исправить/вырезать неработающее: page, handler без fn (F-6), @sys-подсказки, pipe-sort (до S-4), async (до L-11) (acceptance: `grep` по SPEC не находит мёртвых примеров) — сделано: `{ ... }` в полных программах заменены на компилируемые тела, `entry boot` → `entry fn boot`, поле структа `type` → `kind`; `page`/`async`/`await` остались только в списке зарезервированных слов и таблицах K1017/K1018 (документация нереализованного, не примеры); pipe реализован (K1006)
+- [x] DOC-3.1 Learn переписать: только компилирующиеся сниппеты (acceptance: каждый сниппет — файл в examples/learn + тест) — сделано: `examples/learn/01_hello.vc`…`05_string.vc` + тесты в обоих харнессах (learn_*, вывод сверяется с `tests/expected/learn_*.out`)
+- [x] DOC-3.2 Старые Learn (ghost/&-/move) — в legacy с дисклеймером (acceptance: в Learn только живые) — сделано: `Learn/` → `legacy/learn-v2/` + `DISCLAIMER.md`
+- [x] DOC-4.1 Glossary KINII/CtOs/stage0/1/2/kinic/native — одна страница в обоих репо (acceptance: страница, ссылки) — сделано: `docs/GLOSSARY.md` (в MiniOS — вне scope этого репо)
+- [x] DOC-5.1 CONTRIBUTING: протокол TASKS, харнесс, коммиты по ID (acceptance: файл; закрывает H-3.3) — сделано: `CONTRIBUTING.md` (сборка, тесты, протокол TASKS, коммиты по ID, версии); закрывает H-3.3
 
 # ФАЗА R — Релиз 1.0
 
-- [ ] R-1.1 Бинарники Windows x64 + Linux x64 в CI (acceptance: артефакты Release; deps H-4, B-2)
+- [x] R-1.1 Бинарники Windows x64 + Linux x64 в CI (acceptance: артефакты Release; deps H-4, B-2) — сделано: CI собирает `kinic`/`kinic.exe` и публикует артефакты `kinic-linux-x64`/`kinic-windows-x64` (actions/upload-artifact); привязка к релизному тегу — R-4.1
 - [ ] R-1.2 macOS — опционально отдельной задачей при наличии раннера (acceptance: честно отсутсвует или есть)
 - [ ] R-2.1 VSIX расширения в Release (acceptance: ставится в чистый VS Code; deps E-8)
-- [ ] R-3.1 CHANGELOG из git log по тегам (acceptance: файл = история)
+- [x] R-3.1 CHANGELOG из git log по тегам (acceptance: файл = история) — сделано: `CHANGELOG.md` из `git log` (тегов релизов пока нет)
 - [ ] R-4.1 Тег v1.0.0; остаток TASKS перенесён в POST1.0 явно (acceptance: AUDIT повторный без P0)
 
 ---
