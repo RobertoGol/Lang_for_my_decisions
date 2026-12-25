@@ -1,0 +1,15 @@
+// fs_result_demo — модель ошибок sys.fs (S-2): FsResult вместо исключений.
+// Отсутствующий файл: ok=false, err непуст — программа не падает.
+app_entry {
+    let w = sys.fs.write("demo_data.txt", "привет, файл");
+    print(w.ok);
+    let r = sys.fs.read("demo_data.txt");
+    if (r.ok) {
+        print(r.text);
+    } else {
+        print("ошибка: " + r.err);
+    }
+    let bad = sys.fs.read("definitely_missing_file.txt");
+    print(bad.ok);
+    print(bad.err != "");
+}

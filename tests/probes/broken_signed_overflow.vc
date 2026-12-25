@@ -1,0 +1,4 @@
+app_entry {
+    let x: i8 = 200;
+    print(x);
+}

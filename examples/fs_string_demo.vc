@@ -1,0 +1,7 @@
+//---- [LOGIC] ----/
+// freestanding-позитив (N-3): строка на bump-куче живая.
+
+app_entry {
+    let msg = "строка не положена в freestanding";
+    print(msg);
+}

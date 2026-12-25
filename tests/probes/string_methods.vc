@@ -1,0 +1,17 @@
+// S-3: методы строк.
+app_entry {
+    let s = "hello world hello";
+    print(s.contains("world"));
+    print(s.contains("mars"));
+    print(s.starts_with("hello"));
+    print(s.ends_with("mars"));
+    print(s.ends_with("hello"));
+    print("  padded  ".trim());
+    print(s.replace("hello", "bye"));
+    let parts = "a,b,,c".split(",");
+    print(len(parts));
+    print(parts[2] == "");
+    print(parts.join("-"));
+    print("abcabc".split("").len());
+    print("x".split(",")[0]);
+}

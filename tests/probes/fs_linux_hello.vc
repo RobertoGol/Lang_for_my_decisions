@@ -1,0 +1,18 @@
+fn compute(x: u32) -> u32 {
+    return x * 3 + 7;
+}
+
+app_entry {
+    let n: u32 = compute(12);
+    print(333);
+    print(n);
+    if (n > 30) {
+        print(444);
+    } else {
+        print(555);
+    }
+    let msg = "fs-ok";
+    print(msg);
+    let xs: list<u32> = [10, 20, 12];
+    print(xs[0] + xs[1] + xs[2]);
+}

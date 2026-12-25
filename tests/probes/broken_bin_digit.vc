@@ -1,0 +1,3 @@
+app_entry {
+    print(0b102);
+}

@@ -1,0 +1,20 @@
+// Урок 02: условия и циклы.
+app_entry {
+    let a: u32 = 7;
+    let b: u32 = 12;
+    if (a > b) {
+        print("a больше");
+    } else {
+        print("b больше или равны");
+    }
+    let sum: u32 = 0;
+    let i: u32 = 1;
+    while (i <= 10) {
+        sum += i;
+        i += 1;
+    }
+    print(sum);
+    for j in 0..3 {
+        print(j * 10);
+    }
+}

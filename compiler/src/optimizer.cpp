@@ -5,6 +5,7 @@
 #include "kinii/optimizer.h"
 #include "kinii/ast.h"
 
+#include <climits>
 #include <cstdlib>
 
 namespace kinii {
@@ -42,6 +43,7 @@ std::string show(const Expr* e) {
     switch (e->kind) {
         case Expr::Num:
         case Expr::Bool:
+        case Expr::Char:
         case Expr::Ident:
             return e->text;
         case Expr::Str:
@@ -83,18 +85,22 @@ bool parse_int(const std::string& s, long long& out) {
 }
 
 // Чистое выражение: не вызывает функций, ничего не пишет.
-// (бережно: list/struct comprehension, Call и Assign считаем нечистыми)
+// O-1: чистота РЕКУРСИВНА — Member/StructLit/ListLit чисты, только если
+// чисты все дети (раньше [side()] и P{x: side()} считались чистыми и
+// вызов молча удалялся оптимизатором). Call/Assign всегда нечисты,
+// Index нечист, если нечист индекс или база.
 bool is_pure(const Expr* e) {
     if (!e) return true;
     switch (e->kind) {
         case Expr::Num:
         case Expr::Str:
         case Expr::Bool:
+        case Expr::Char:
         case Expr::Ident:
+            return true;
         case Expr::Member:
         case Expr::StructLit:
         case Expr::ListLit:
-            return true;
         case Expr::Binary:
         case Expr::Unary:
         case Expr::Ternary:
@@ -102,12 +108,14 @@ bool is_pure(const Expr* e) {
             for (const auto& k : e->kids)
                 if (!is_pure(k.get())) return false;
             return true;
-        default:
+        default: // Call, Assign, MapLit, Comprehension — не трогаем
             return false;
     }
 }
 
 // ---------- сбор прочитанных имён ----------
+
+void collect_stmt_reads(Stmt* s, std::set<std::string>& out);
 
 void collect_expr_reads(Expr* e, std::set<std::string>& out) {
     if (!e) return;
@@ -117,10 +125,20 @@ void collect_expr_reads(Expr* e, std::set<std::string>& out) {
     }
     if (e->kind == Expr::StructLit) out.insert(e->field); // Point { ... } — читается тип
     if (e->kind == Expr::Assign) {
+        // L-4: составное присваивание цель и читает, и пишет.
+        if (e->text != "=" && !e->text.empty() && !e->kids.empty() &&
+            e->kids[0] && e->kids[0]->kind == Expr::Ident)
+            out.insert(e->kids[0]->text);
         if (e->kids.size() > 1) collect_expr_reads(e->kids[1].get(), out);
         // цель записи сама по себе не чтение, но base у p.x/map[i] — чтение
         if (!e->kids.empty() && e->kids[0] && e->kids[0]->kind != Expr::Ident)
             collect_expr_reads(e->kids[0].get(), out);
+        return;
+    }
+    if (e->kind == Expr::Lambda) {
+        // L-5: чтения захваченных переменных внутри тела — чтения и здесь,
+        // иначе оптимизатор удалит захваченный let как мёртвый.
+        for (const auto& bs : e->body) collect_stmt_reads(bs.get(), out);
         return;
     }
     for (const auto& k : e->kids) collect_expr_reads(k.get(), out);
@@ -139,6 +157,36 @@ void collect_stmt_reads(Stmt* s, std::set<std::string>& out) {
     }
 }
 
+// O-2: чтения внутри ОДНОЙ области (тела функции/блока): вложенные
+// FnDecl/AppEntry — чужие области, их чтения сюда не входят. Node —
+// прозрачен для своих обычных инструкций, но не для своих функций.
+void collect_scope_reads_stmt(const Stmt* s, std::set<std::string>& out) {
+    if (!s) return;
+    collect_expr_reads(s->init.get(), out);
+    for (const auto& k : s->kids) collect_expr_reads(k.get(), out);
+    switch (s->kind) {
+        case Stmt::FnDecl:
+        case Stmt::AppEntry:
+            return;
+        case Stmt::NodeDecl:
+        case Stmt::IsolateDecl:
+            if (s->block)
+                for (const auto& b : s->block->body)
+                    if (b && b->kind != Stmt::FnDecl)
+                        collect_scope_reads_stmt(b.get(), out);
+            return;
+        default:
+            for (const auto& b : s->body) collect_scope_reads_stmt(b.get(), out);
+            for (const auto& b : s->else_body) collect_scope_reads_stmt(b.get(), out);
+            if (s->block) collect_scope_reads_stmt(s->block.get(), out);
+            for (const auto& c : s->cases) {
+                collect_expr_reads(c.value.get(), out);
+                for (const auto& b : c.body) collect_scope_reads_stmt(b.get(), out);
+            }
+            return;
+    }
+}
+
 bool is_terminator(const Stmt* s) {
     return s && (s->kind == Stmt::Return || s->kind == Stmt::Break ||
                  s->kind == Stmt::Continue);
@@ -154,8 +202,6 @@ public:
         if (!root) return false;
         bool any = false;
         while (true) {
-            reads_.clear();
-            collect_stmt_reads(root, reads_);
             changed_ = false;
             changed_ |= walk_body(root->body, /*top_level=*/false);
             if (!changed_) break;
@@ -167,7 +213,7 @@ public:
 private:
     OptReport& rep_;
     std::string file_;
-    std::set<std::string> reads_;
+    std::vector<std::set<std::string>> scope_reads_; // O-2: стек областей
     bool changed_ = false;
 
     void act(size_t line, const std::string& text, OptKind kind) {
@@ -175,6 +221,15 @@ private:
     }
 
     bool walk_body(std::vector<StmtP>& body, bool local_scope) {
+        // O-2: чтения именно этого тела (без вложенных fn) — «мёртвость»
+        // локальной переменной определяется её своей областью, а не файлом.
+        bool pushed = false;
+        if (local_scope) {
+            std::set<std::string> here;
+            for (const auto& s : body) collect_scope_reads_stmt(s.get(), here);
+            scope_reads_.push_back(std::move(here));
+            pushed = true;
+        }
         bool changed = false;
         for (size_t i = 0; i < body.size();) {
             if (!body[i]) { // мусор от парсера
@@ -201,6 +256,7 @@ private:
             }
             ++i;
         }
+        if (pushed) scope_reads_.pop_back();
         return changed;
     }
 
@@ -216,7 +272,8 @@ private:
             case Stmt::Const: {
                 if (s->init) changed |= fold(s->init);
                 // локальная переменная, которую никто не читает, и её значение без эффектов
-                if (local_scope && !s->name.empty() && !reads_.count(s->name) &&
+                if (local_scope && !s->name.empty() && !scope_reads_.empty() &&
+                    !scope_reads_.back().count(s->name) &&
                     is_pure(s->init.get())) {
                     act(s->name_span.begin.line
                             ? s->name_span.begin.line
@@ -301,7 +358,7 @@ private:
                 break;
 
             case Stmt::ForIn: {
-                if (s->kids.size()) changed |= fold(s->kids[0]);
+                for (auto& k : s->kids) changed |= fold(k); // L-6: обе границы
                 for (auto& b : s->body) changed |= walk_stmt(b, true);
                 break;
             }
@@ -405,27 +462,76 @@ private:
                 if (l->kind == Expr::Num && r->kind == Expr::Num) {
                     long long a = 0, b = 0;
                     if (!parse_int(l->text, a) || !parse_int(r->text, b)) break;
-                    long long v = 0;
+                    // O-3.1: неотрицательные операнды считаем как unsigned
+                    // (u32::MAX + 1 не должен сворачиваться через signed
+                    // long long в мусор); результат обязан влезать в
+                    // unsigned long long, иначе НЕ сворачиваем. Знаковая
+                    // ветка — с проверками переполнения и без деления на 0
+                    // (O-3.2: T-9 ловит литеральное деление на 0 раньше,
+                    // но оптимизатор и сам не сворачивает в UB).
                     bool ok = true, res_bool = false, res_true = false;
-                    if (op == "+") v = a + b;
-                    else if (op == "-") v = a - b;
-                    else if (op == "*") v = a * b;
-                    else if (op == "/") { if (b == 0) ok = false; else v = a / b; }
-                    else if (op == "%") { if (b == 0) ok = false; else v = a % b; }
-                    else if (op == "<<") { if (b < 0 || b > 62) ok = false; else v = a << b; }
-                    else if (op == ">>") { if (b < 0 || b > 62) ok = false; else v = a >> b; }
-                    else if (op == "&") v = a & b;
-                    else if (op == "|") v = a | b;
-                    else if (op == "^") v = a ^ b;
-                    else if (op == "==") { res_bool = true; res_true = (a == b); }
-                    else if (op == "!=") { res_bool = true; res_true = (a != b); }
-                    else if (op == "<") { res_bool = true; res_true = (a < b); }
-                    else if (op == ">") { res_bool = true; res_true = (a > b); }
-                    else if (op == "<=") { res_bool = true; res_true = (a <= b); }
-                    else if (op == ">=") { res_bool = true; res_true = (a >= b); }
-                    else ok = false; // прочие (например «&-») не трогаем
+                    std::string num_text;
+                    const unsigned long long ULL_MAX = ~0ULL;
+                    if (a >= 0 && b >= 0) {
+                        unsigned __int128 ua = (unsigned long long)a;
+                        unsigned __int128 ub = (unsigned long long)b;
+                        unsigned __int128 ur = 0;
+                        if (op == "+") ur = ua + ub;
+                        else if (op == "-") { if (ub > ua) ok = false; else ur = ua - ub; }
+                        else if (op == "*") ur = ua * ub;
+                        else if (op == "/") { if (ub == 0) ok = false; else ur = ua / ub; }
+                        else if (op == "%") { if (ub == 0) ok = false; else ur = ua % ub; }
+                        else if (op == "<<") { if (ub > 62) ok = false; else ur = ua << (unsigned)ub; }
+                        else if (op == ">>") { if (ub > 62) ok = false; else ur = ua >> (unsigned)ub; }
+                        else if (op == "&") ur = ua & ub;
+                        else if (op == "|") ur = ua | ub;
+                        else if (op == "^") ur = ua ^ ub;
+                        else if (op == "==") { res_bool = true; res_true = (a == b); }
+                        else if (op == "!=") { res_bool = true; res_true = (a != b); }
+                        else if (op == "<") { res_bool = true; res_true = (a < b); }
+                        else if (op == ">") { res_bool = true; res_true = (a > b); }
+                        else if (op == "<=") { res_bool = true; res_true = (a <= b); }
+                        else if (op == ">=") { res_bool = true; res_true = (a >= b); }
+                        else ok = false; // прочие (например «&-») не трогаем
+                        if (ok && !res_bool) {
+                            if (ur > ULL_MAX) ok = false;
+                            else num_text = std::to_string((unsigned long long)ur);
+                        }
+                    } else {
+                        long long v = 0;
+                        if (op == "+") ok = !__builtin_add_overflow(a, b, &v);
+                        else if (op == "-") ok = !__builtin_sub_overflow(a, b, &v);
+                        else if (op == "*") ok = !__builtin_mul_overflow(a, b, &v);
+                        else if (op == "/") {
+                            if (b == 0 || (a == LLONG_MIN && b == -1)) ok = false;
+                            else v = a / b;
+                        } else if (op == "%") {
+                            if (b == 0 || (a == LLONG_MIN && b == -1)) ok = false;
+                            else v = a % b;
+                        }
+                        else if (op == "<<") {
+                            if (a < 0 || b < 0 || b > 62 ||
+                                (unsigned long long)a >
+                                    (unsigned long long)LLONG_MAX >> (unsigned)b)
+                                ok = false;
+                            else
+                                v = a << b;
+                        }
+                        else if (op == ">>") { if (b < 0 || b > 62) ok = false; else v = a >> b; }
+                        else if (op == "&") v = a & b;
+                        else if (op == "|") v = a | b;
+                        else if (op == "^") v = a ^ b;
+                        else if (op == "==") { res_bool = true; res_true = (a == b); }
+                        else if (op == "!=") { res_bool = true; res_true = (a != b); }
+                        else if (op == "<") { res_bool = true; res_true = (a < b); }
+                        else if (op == ">") { res_bool = true; res_true = (a > b); }
+                        else if (op == "<=") { res_bool = true; res_true = (a <= b); }
+                        else if (op == ">=") { res_bool = true; res_true = (a >= b); }
+                        else ok = false;
+                        if (ok && !res_bool) num_text = std::to_string(v);
+                    }
                     if (!ok) break;
-                    fold_to(e, res_bool, res_true ? "true" : "false", std::to_string(v));
+                    fold_to(e, res_bool, res_true ? "true" : "false", num_text);
                     changed = true;
                     break;
                 }

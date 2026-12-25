@@ -1,0 +1,8 @@
+app_entry {
+    let c: char = 'a';
+    print(c);
+    print('a' + 1);
+    let s = "hi";
+    print(s[1]);
+    print('\n' == '\n');
+}

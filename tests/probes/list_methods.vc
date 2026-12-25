@@ -1,0 +1,17 @@
+// S-4: методы списков.
+app_entry {
+    let xs: list<u32> = [3, 1, 2];
+    xs.push(9);
+    print(len(xs));
+    print(xs.pop());
+    print(len(xs));
+    xs.sort();
+    print(xs[0]);
+    print(xs[2]);
+    print(xs.contains(1));
+    print(xs.contains(7));
+    let words = ["a", "b"];
+    print(words.join("+"));
+    xs.clear();
+    print(len(xs));
+}

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    name: Linux (g++ + run_all.sh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install g++
+        run: sudo apt-get update && sudo apt-get install -y g++
+      - name: Build kinic + run full test harness
+        run: bash tests/run_all.sh
+      - name: Build kinic binary (R-1.1 artifact)
+        run: g++ -std=c++20 -O2 -Icompiler/include compiler/src/*.cpp -o kinic
+      - name: Upload kinic binary artifact (R-1.1)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinic-linux-x64
+          path: kinic
+          if-no-files-found: error
+
+  windows:
+    name: Windows (MinGW g++ + run_all.ps1)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MinGW (MSYS2)
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+      - name: Build kinic + run full test harness (PowerShell)
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+          g++ --version
+          .\tests\run_all.ps1
+      - name: Build kinic binary (R-1.1 artifact)
+        shell: pwsh
+        run: |
+          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
+          g++ -std=c++20 -O2 -Icompiler/include compiler/src/*.cpp -o kinic.exe
+      - name: Upload kinic binary artifact (R-1.1)
+        uses: actions/upload-artifact@v4
+        with:
+          name: kinic-windows-x64
+          path: kinic.exe
+          if-no-files-found: error

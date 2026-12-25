@@ -1,0 +1,6 @@
+// У словаря свойство одно — size; m.foo на inferred-карте обязан честно
+// падать в sema (K2007), а не в g++.
+app_entry {
+    let m = ["a": 1];
+    print(m.foo);
+}

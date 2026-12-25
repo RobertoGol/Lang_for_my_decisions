@@ -1,0 +1,9 @@
+// Inferred-карта: свойство .size и методы словаря работают без аннотации
+// (sema пишет выведенный тип в объявление — write-back для кодогенератора).
+app_entry {
+    let m = ["a": 1, "b": 2];
+    print(m.size);
+    print(m.len());
+    print(m.contains("a"));
+    print(m["b"]);
+}

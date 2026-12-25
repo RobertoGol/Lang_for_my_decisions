@@ -1,0 +1,10 @@
+let ch: channel<u32> = channel();
+
+isolate Worker {
+    ch.send(41);
+}
+
+app_entry {
+    let x = ch.recv();
+    print(x + 1);
+}

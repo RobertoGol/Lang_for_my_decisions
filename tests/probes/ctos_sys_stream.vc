@@ -1,0 +1,17 @@
+// sys.call/stream_* в бэкенде ctos-bc (ST-2.4): FILE_GET (NID 0x137)
+// кладёт слово исходника в stream-ячейку 0x00F00FF0, EOF — в 0x00F00FF2.
+// Протокол: после GET проверять sys.eof() прежде, чем брать слово.
+// Здесь — золотой байтовый вектор (поведение в VM: 20 слов → n=20, сумма).
+app_entry {
+    let sum: u32 = 0;
+    let n: u32 = 0;
+    while (sys.eof() == 0) {
+        sys.call(311);
+        if (sys.eof() == 0) {
+            sum += sys.stream_word();
+            n += 1;
+        }
+    }
+    print(n);
+    print(sum);
+}

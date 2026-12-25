@@ -9,6 +9,9 @@
 
 namespace kinii {
 
+// Тело лямбды (Expr::body) — Stmt; здесь, после ast.h, тип уже полный.
+Expr::~Expr() = default;
+
 namespace {
 
 // Расстояние Левенштейна — для подсказок «возможно, вы имели в виду ...».
@@ -45,8 +48,13 @@ public:
         }
         while (!check(Tok::Eof)) {
             size_t before = i_;
+            size_t errs = dg_.error_count();
             auto st = parse_top();
             if (st) prog->body.push_back(std::move(st));
+            if (dg_.error_count() != errs) {
+                uint32_t ll = (i_ > before) ? toks_[i_ - 1].begin.line : peek().begin.line;
+                recover_sync(ll);
+            }
             if (i_ == before) advance(); // страховка от зацикливания
         }
         // Незакрытые скобки: показываем, ГДЕ открыта и ЧЕГО не хватает в конце.
@@ -75,6 +83,7 @@ private:
     const std::vector<Token>& toks_;
     DiagnosticEngine& dg_;
     size_t i_ = 0;
+    bool pushback_gt_ = false;  // F-1: второй '>' от расщеплённого '>>'
     std::vector<SourceLocation> braces_; // стек открытых '{'
 
     // ---- служебные ----
@@ -137,13 +146,25 @@ private:
         return got;
     }
 
+    // F-1: закрывающий '>' типа. Лексер склеивает '>>' в один токен Shr,
+    // а во вложенных дженериках это два '>' подряд ('list<list<u32>>'):
+    // первый съедаем из Shr, второй откладываем в pushback_gt_.
+    // В выражениях '>>' не трогаем — там это честный сдвиг вправо.
+    void expect_gt(const std::string& what) {
+        if (pushback_gt_) { pushback_gt_ = false; return; }
+        if (check(Tok::Shr)) { pushback_gt_ = true; advance(); return; }
+        expect(Tok::Gt, what);
+    }
+
     // ---- типы ----
 
     bool is_type_start(const Token& t) const {
         switch (t.type) {
             case Tok::TyU8: case Tok::TyU16: case Tok::TyU32: case Tok::TyU64:
-            case Tok::TyString: case Tok::TyBool: case Tok::TyPtr:
+            case Tok::TyString: case Tok::TyBool: case Tok::TyPtr: case Tok::TyChar:
             case Tok::TyVWord: case Tok::TyVAddr: case Tok::TyList: case Tok::TyMap:
+            case Tok::TyChannel:
+            case Tok::TyI8: case Tok::TyI16: case Tok::TyI32: case Tok::TyI64:
             case Tok::KwCell:
             case Tok::Ident:
                 return true;
@@ -161,6 +182,8 @@ private:
             case Tok::TyU8: case Tok::TyU16: case Tok::TyU32: case Tok::TyU64:
             case Tok::TyString: case Tok::TyBool: case Tok::TyPtr:
             case Tok::TyVWord: case Tok::TyVAddr:
+            case Tok::TyI8: case Tok::TyI16: case Tok::TyI32: case Tok::TyI64:
+            case Tok::TyChar:
                 advance();
                 ty->kind = TypeExpr::Named;
                 ty->name = t.text;
@@ -197,7 +220,7 @@ private:
                 ty->kind = TypeExpr::List;
                 expect(Tok::Lt, "'<' в list<T>", "let list<string> items = [\"a\"];");
                 ty->elem = parse_type();
-                expect(Tok::Gt, "'>' закрывающий list<T>");
+                expect_gt( "'>' закрывающий list<T>");
                 break;
             }
 
@@ -210,7 +233,31 @@ private:
                 expect(Tok::Comma, "',' между ключом и значением в map<K, V>",
                        "let map<string, u32> цены = [\"хлеб\": 50];");
                 ty->val = parse_type();   // значение
-                expect(Tok::Gt, "'>' закрывающий map<K, V>");
+                expect_gt( "'>' закрывающий map<K, V>");
+                break;
+            }
+
+            case Tok::TyChannel: {
+                advance();
+                ty->kind = TypeExpr::Channel;
+                expect(Tok::Lt, "'<' в channel<T>", "let ch: channel<u32> = channel();");
+                ty->elem = parse_type();
+                expect_gt("'>' закрывающий channel<T>");
+                break;
+            }
+
+            case Tok::KwFn: {
+                // L-5: тип функции fn(T1, T2) -> R (без '->' — void).
+                advance();
+                ty->kind = TypeExpr::Fn;
+                expect(Tok::LParen, "'(' в типе функции", "fn(u32) -> u32");
+                if (!check(Tok::RParen)) {
+                    do {
+                        ty->params.push_back(parse_type());
+                    } while (match(Tok::Comma));
+                }
+                expect(Tok::RParen, "')' в типе функции");
+                if (match(Tok::Arrow)) ty->elem = parse_type();
                 break;
             }
 
@@ -232,14 +279,53 @@ private:
             }
         }
 
-        // Массив: u32[1024]
+        // Массивы: u32[1024], u32[2][3]. Размеры слева направо — снаружи
+        // внутрь: u32[2][3] есть array<array<u32,3>,2>. Базовый тип обязан
+        // уйти в самый глубокий elem — раньше kind перезаписывался, elem
+        // оставался nullptr, codegen выдавал std::array<auto, N>, а
+        // sema/LSP дёргали nullptr (F-2).
         if (check(Tok::LBracket)) {
-            advance();
-            ty->kind = TypeExpr::Array;
-            const Token& n = expect(Tok::Number, "длина массива");
-            ty->array_len = (uint32_t)strtoul(n.text.c_str(), nullptr, 10);
-            expect(Tok::RBracket, "']' после длины массива");
+            std::vector<uint32_t> dims;
+            while (check(Tok::LBracket)) {
+                advance();
+                const Token& n = expect(Tok::Number, "длина массива");
+                // Честная проверка B-08: strtoul молча обрезал переполнение
+                // (99999999999 превращался в мусор) — теперь честная диагностика.
+                unsigned long long v = 0;
+                bool overflow = false;
+                try {
+                    v = std::stoull(n.text, nullptr, 10);
+                } catch (const std::exception&) {
+                    overflow = true;
+                }
+                if (overflow || v > 0xFFFFFFFFULL) {
+                    dg_.error("K1015",
+                              "длина массива " + n.text +
+                                  " не помещается в размер честного массива",
+                              span_of(n))
+                        .hint("KINII честно хранит длину в 32 битах (до 4294967295)")
+                        .fix("как должно выглядеть:", "let u32[1024] буфер;")
+                        .emit();
+                    v = 0;
+                }
+                dims.push_back((uint32_t)v);
+                expect(Tok::RBracket, "']' после длины массива");
+            }
+            // ty сейчас — базовый тип: оборачиваем слоями изнутри наружу
+            Span base_span = ty->span;
+            auto cur = std::make_unique<TypeExpr>();
+            *cur = std::move(*ty);
+            for (auto it = dims.rbegin(); it != dims.rend(); ++it) {
+                auto node = std::make_unique<TypeExpr>();
+                node->kind = TypeExpr::Array;
+                node->array_len = *it;
+                node->elem = std::move(cur);
+                node->span = base_span;
+                cur = std::move(node);
+            }
+            *ty = std::move(*cur);
         }
+
 
         ty->span.end = prev_end();
         return ty;
@@ -276,6 +362,20 @@ private:
 
         if (match(Tok::Assign)) {
             st->init = parse_expr();
+            // F-2/K1015: длина литерала обязана совпадать с заявленной
+            // длиной массива, иначе на std::array<...,N> = {..} упадём в g++.
+            if (st->type && st->type->kind == TypeExpr::Array && st->init &&
+                st->init->kind == Expr::ListLit &&
+                st->init->kids.size() != st->type->array_len) {
+                dg_.error("K1015",
+                          "длина литерала (" + std::to_string(st->init->kids.size()) +
+                              ") не совпадает с заявленной длиной массива (" +
+                              std::to_string(st->type->array_len) + ")",
+                          st->init->span)
+                    .hint("массив хранит ровно столько элементов, сколько указано в типе")
+                    .fix("как должно выглядеть:", "let u32[3] буфер = [1, 2, 3];")
+                    .emit();
+            }
         } else if (is_const) {
             dg_.error("K1007", "константа '" + st->name + "' объявлена без значения", span_of(peek()))
                 .hint("const — значение, которое никогда не меняется; ему нужно присвоение")
@@ -295,7 +395,15 @@ private:
         for (;;) {
             if (match(Tok::KwPub)) st->is_pub = true;
             else if (match(Tok::KwPriv)) st->is_priv = true;
-            else if (match(Tok::KwAsync)) st->is_async = true;
+            else if (match(Tok::KwAsync)) {
+                st->is_async = true;
+                dg_.error("K1018",
+                          "'async' удалён из языка (ADR-002): асинхронности "
+                          "как модификатора больше нет",
+                          span_of(peek()))
+                    .hint("параллелизм — через node/isolate; обычная функция пишется без async")
+                    .emit();
+            }
             else if (match(Tok::KwEntry)) st->is_entry = true;
             else if (match(Tok::KwHandler)) st->is_handler = true;
             else break;
@@ -389,8 +497,13 @@ private:
         st->span.begin = lb.begin;
         while (!check(Tok::RBrace) && !check(Tok::Eof)) {
             size_t before = i_;
+            size_t errs = dg_.error_count();
             auto s = parse_stmt();
             if (s) st->body.push_back(std::move(s));
+            if (dg_.error_count() != errs) {
+                uint32_t ll = (i_ > before) ? toks_[i_ - 1].begin.line : peek().begin.line;
+                recover_sync(ll);
+            }
             if (i_ == before) advance();
         }
         if (match(Tok::RBrace)) braces_.pop_back();
@@ -448,7 +561,17 @@ private:
         st->span.begin = kw.begin;
         st->name = expect(Tok::Ident, "имя переменной цикла").text;
         expect(Tok::KwIn, "'in' в цикле for", "for item in items { ... }");
-        st->kids.push_back(parse_expr());
+        ExprP first = parse_expr();
+        if (check(Tok::DotDot) || check(Tok::DotDotEq)) {
+            // L-6: диапазон lo..hi / lo..=hi.
+            st->range_incl = check(Tok::DotDotEq);
+            advance();
+            st->is_range = true;
+            if (first) st->kids.push_back(std::move(first));
+            st->kids.push_back(parse_expr());
+        } else if (first) {
+            st->kids.push_back(std::move(first));
+        }
         st->body.push_back(parse_block());
         st->span = span_loc(st->span.begin, prev_end());
         return st;
@@ -483,7 +606,38 @@ private:
             st->cases.push_back(std::move(c));
         }
 
-        if (match(Tok::RBrace)) braces_.pop_back();
+        // Честная синхронизация B-09: если '}' нет (мусорная ветка, конец
+        // файла) — нельзя ни потреблять скобку чужого блока, ни оставлять
+        // запись braces_ висеть: ложная K1008 честно вылетала на конце
+        // файла. Честно выравниваемся с балансом вложенных '{ }'.
+        if (match(Tok::RBrace)) {
+            braces_.pop_back();
+        } else {
+            bool closed = false;
+            size_t depth = 0;
+            while (!check(Tok::Eof)) {
+                if (check(Tok::LBrace)) {
+                    ++depth;
+                    advance();
+                } else if (check(Tok::RBrace)) {
+                    advance();
+                    if (depth == 0) {
+                        closed = true;
+                        break;
+                    }
+                    --depth;
+                } else {
+                    advance();
+                }
+            }
+            braces_.pop_back(); // честный контракт: одна '{' — одна запись
+            if (!closed)
+                dg_.error("K1008", "decide не закрыт фигурной скобкой '}'", st->span)
+                    .hint("каждой '{' честно соответствует своя '}'")
+                    .fix("как должно выглядеть:",
+                         "decide (x) { weight(1) => { ... } else => { ... } }")
+                    .emit();
+        }
 
         st->span = span_loc(st->span.begin, prev_end());
         return st;
@@ -512,6 +666,88 @@ private:
                 .emit();
         }
         return st;
+    }
+
+    // Фантомные ключевые слова (F-5): токены есть, конструкции нет.
+    // Честный один отказ K1017 вместо каскада K1012/K1001.
+    static bool is_phantom(Tok t) {
+        switch (t) {
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return true;
+            default: return false;
+        }
+    }
+
+    StmtP reject_reserved() {
+        const Token& kw = advance();
+        dg_.error("K1017",
+                  "ключевое слово '" + kw.text +
+                      "' зарезервировано, но пока не реализовано в KINII",
+                  span_of(kw))
+            .hint("зарезервированные слова появятся в будущих фазах языка; сейчас используйте обычные конструкции")
+            .emit();
+        // Пропускаем всё объявление целиком: до ';' (съесть), до закрытой
+        // фигурной пары блока, до чужой '}'/EOF или до следующей инструкции.
+        uint32_t kw_line = kw.begin.line;
+        int depth = 0;
+        bool saw_brace = false;
+        while (!check(Tok::Eof)) {
+            Tok t = peek().type;
+            if (depth == 0 && t == Tok::Semi) { advance(); return nullptr; }
+            if (depth == 0 && t == Tok::RBrace) return nullptr;
+            if (depth == 0 && saw_brace) return nullptr;
+            if (depth == 0 && peek().begin.line > kw_line && is_stmt_starter(t)) return nullptr;
+            if (t == Tok::LBrace) { depth++; saw_brace = true; }
+            else if (t == Tok::RBrace) { depth--; advance(); continue; }
+            else if (t == Tok::LParen || t == Tok::LBracket) depth++;
+            else if (t == Tok::RParen || t == Tok::RBracket) {
+                if (depth == 0) return nullptr;
+                depth--;
+            }
+            advance();
+        }
+        return nullptr;
+    }
+
+    bool is_stmt_starter(Tok t) const {
+        switch (t) {
+            case Tok::KwLet: case Tok::KwConst: case Tok::KwIf: case Tok::KwWhile:
+            case Tok::KwLoop: case Tok::KwFor: case Tok::KwReturn: case Tok::KwBreak:
+            case Tok::KwContinue: case Tok::KwDecide: case Tok::KwFn: case Tok::KwPub:
+            case Tok::KwPriv: case Tok::KwAsync: case Tok::KwEntry: case Tok::KwHandler:
+            case Tok::KwImport: case Tok::KwStruct: case Tok::KwEnum: case Tok::KwNode:
+            case Tok::KwIsolate: case Tok::KwAppEntry:
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn: case Tok::KwFrom:
+            case Tok::KwAs: case Tok::KwAwait: case Tok::KwMove: case Tok::KwType:
+            case Tok::KwOperator: case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return true;
+            default: return false;
+        }
+    }
+
+    // Восстановление после ошибки инструкции (F-4): пропускаем мусор до
+    // ';' (съедаем), '}'/EOF (не съедаем) или ключевого слова следующей
+    // инструкции (на новой строке, либо после уже пропущенного мусора).
+    void recover_sync(uint32_t last_line) {
+        int depth = 0;
+        bool progressed = false;
+        while (!check(Tok::Eof)) {
+            Tok t = peek().type;
+            if (depth == 0 && t == Tok::Semi) { advance(); return; }
+            if (depth == 0 && t == Tok::RBrace) return;
+            if (depth == 0 && peek().begin.line > last_line && is_stmt_starter(t)) return;
+            if (depth == 0 && progressed && is_stmt_starter(t)) return;
+            if (t == Tok::LParen || t == Tok::LBracket || t == Tok::LBrace) depth++;
+            else if (t == Tok::RParen || t == Tok::RBracket || t == Tok::RBrace) {
+                if (depth == 0) return;
+                depth--;
+            }
+            advance();
+            progressed = true;
+        }
     }
 
     StmtP parse_stmt() {
@@ -549,7 +785,15 @@ private:
                 st->span = span_loc(st->span.begin, prev_end());
                 return st;
             }
-            case Tok::KwFn: return parse_fn();
+            case Tok::KwFn:
+                // 'fn(' без имени — лямбда-выражение, не объявление (L-5).
+                if (peek(1).type == Tok::LParen) return parse_expr_stmt();
+                return parse_fn();
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return reject_reserved();
             case Tok::LBrace: return parse_block();
             case Tok::At: {
                 Span sp = span_of(peek());
@@ -606,6 +850,11 @@ private:
                 return parse_fn();
             case Tok::KwLet: return parse_let(false);
             case Tok::KwConst: return parse_let(true);
+            case Tok::KwInterface: case Tok::KwPage: case Tok::KwSpawn:
+            case Tok::KwFrom: case Tok::KwAs: case Tok::KwAwait:
+            case Tok::KwMove: case Tok::KwType: case Tok::KwOperator:
+            case Tok::KwDefine: case Tok::KwTag: case Tok::KwAsm:
+                return reject_reserved();
             case Tok::Bridge: {
                 dg_.error("K1011", "оператор '&-' убран из языка v3", span_of(peek()))
                     .hint("импорт теперь обычный: import \"файл.ctos\";")
@@ -641,11 +890,20 @@ private:
     ExprP parse_assign() {
         ExprP lhs = parse_pipeline();
         if (!lhs) return nullptr;
-        if (check(Tok::Assign)) {
+        // L-4: составные присваивания x += 1 (оператор — в text узла Assign).
+        std::string op;
+        if (check(Tok::Assign)) op = "=";
+        else if (check(Tok::PlusEq)) op = "+=";
+        else if (check(Tok::MinusEq)) op = "-=";
+        else if (check(Tok::StarEq)) op = "*=";
+        else if (check(Tok::SlashEq)) op = "/=";
+        else if (check(Tok::PercentEq)) op = "%=";
+        if (!op.empty()) {
             advance();
             if (lhs->kind != Expr::Ident && lhs->kind != Expr::Member &&
                 lhs->kind != Expr::Index) {
-                dg_.error("K1005", "слева от '=' должна быть переменная, поле или элемент",
+                dg_.error("K1005",
+                          "слева от '" + op + "' должна быть переменная, поле или элемент",
                           lhs->span)
                     .hint("примеры: count = 5;   point.x = 1;   map[\"k\"] = 2;")
                     .emit();
@@ -653,7 +911,7 @@ private:
             ExprP rhs = parse_assign();
             if (!rhs) return nullptr;
             auto e = std::make_unique<Expr>(Expr::Assign);
-            e->text = "=";
+            e->text = op;
             e->span = span_join(lhs->span, rhs->span);
             e->kids.push_back(std::move(lhs));
             e->kids.push_back(std::move(rhs));
@@ -850,11 +1108,45 @@ private:
                 call->span.begin = e->span.begin;
                 call->kids.push_back(std::move(e));
                 if (!check(Tok::RParen)) {
-                    do {
-                        ExprP a = parse_expr();
-                        if (!a) break;
-                        call->kids.push_back(std::move(a));
-                    } while (match(Tok::Comma));
+                    bool named_reported = false;
+                    while (!check(Tok::RParen) && !check(Tok::Eof)) {
+                        if (check(Tok::Ident) && peek(1).type == Tok::Colon) {
+                            // Именованные аргументы (f(a: 1)) не поддержаны:
+                            // одна K1016 на вызов, сам аргумент пропускаем (F-3.2).
+                            const Token& nm = peek();
+                            if (!named_reported) {
+                                dg_.error("K1016",
+                                          "именованные аргументы пока не поддерживаются: '" +
+                                              nm.text + ":'",
+                                          span_of(nm))
+                                    .hint("передавайте аргументы позиционно: f(1, 2)")
+                                    .emit();
+                                named_reported = true;
+                            }
+                            advance(); // имя
+                            advance(); // ':'
+                            auto dummy = std::make_unique<Expr>(Expr::Num);
+                            dummy->text = "0";
+                            dummy->span = span_of(nm);
+                            call->kids.push_back(std::move(dummy));
+                            int depth = 0;
+                            while (!check(Tok::Eof)) {
+                                Tok tt = peek().type;
+                                if (depth == 0 && (tt == Tok::Comma || tt == Tok::RParen)) break;
+                                if (tt == Tok::LParen || tt == Tok::LBracket || tt == Tok::LBrace) depth++;
+                                else if (tt == Tok::RParen || tt == Tok::RBracket || tt == Tok::RBrace) {
+                                    if (depth == 0) break;
+                                    depth--;
+                                }
+                                advance();
+                            }
+                        } else {
+                            ExprP a = parse_expr();
+                            if (!a) break;
+                            call->kids.push_back(std::move(a));
+                        }
+                        if (!match(Tok::Comma)) break;
+                    }
                 }
                 expect(Tok::RParen, "')' после аргументов вызова");
                 call->span = span_loc(call->span.begin, prev_end());
@@ -884,9 +1176,40 @@ private:
         return e;
     }
 
+    // Лямбда (L-5): fn '(' параметры с типами ')' ['->' тип] '{' тело '}'.
+    // Синтаксис зеркалит объявление функции, только без имени.
+    ExprP parse_lambda() {
+        const Token& kw = advance(); // fn
+        auto e = std::make_unique<Expr>(Expr::Lambda);
+        e->span.begin = kw.begin;
+        expect(Tok::LParen, "'(' после 'fn' в лямбде",
+               "fn(x: u32) -> u32 { return x; }");
+        if (!check(Tok::RParen)) {
+            do {
+                const Token& pn = expect(Tok::Ident, "имя параметра лямбды");
+                expect(Tok::Colon,
+                       "':' после имени параметра лямбды (тип обязателен, как у функции)",
+                       "fn(x: u32) -> u32 { return x; }");
+                Param p;
+                p.name = pn.text;
+                p.span = span_of(pn);
+                p.type = parse_type();
+                e->params.push_back(std::move(p));
+            } while (match(Tok::Comma));
+        }
+        expect(Tok::RParen, "')' после параметров лямбды");
+        if (match(Tok::Arrow)) e->ret_type = parse_type();
+        auto blk = parse_block();
+        if (blk) e->body = std::move(blk->body);
+        e->span = span_loc(e->span.begin, prev_end());
+        return e;
+    }
+
     ExprP parse_primary() {
         const Token& t = peek();
         switch (t.type) {
+            case Tok::KwFn:
+                return parse_lambda();
             case Tok::Number: {
                 advance();
                 auto e = std::make_unique<Expr>(Expr::Num);
@@ -901,11 +1224,25 @@ private:
                 e->span = span_of(t);
                 return e;
             }
+            case Tok::CharLit: {
+                advance();
+                auto e = std::make_unique<Expr>(Expr::Char);
+                e->text = t.value;
+                e->span = span_of(t);
+                return e;
+            }
             case Tok::KwTrue:
             case Tok::KwFalse: {
                 advance();
                 auto e = std::make_unique<Expr>(Expr::Bool);
                 e->text = t.text;
+                e->span = span_of(t);
+                return e;
+            }
+            case Tok::TyChannel: { // L-12: channel() — вызов-конструктор канала
+                advance();
+                auto e = std::make_unique<Expr>(Expr::Ident);
+                e->text = "channel";
                 e->span = span_of(t);
                 return e;
             }
@@ -1011,7 +1348,11 @@ private:
                 const Token& nm = expect(Tok::Ident, "имя системного модуля после '@'",
                                          "let arch = @sys.bitness();");
                 auto e = std::make_unique<Expr>(Expr::Ident);
-                e->text = "@" + nm.text;
+                // Честный фикс B-05: '@' — это маркер системного вызова у
+                // чела, а не часть имени. Срезаем префикс честно здесь,
+                // чтобы сема (is_known_root) и кодеген (dotted_path)
+                // честно согласились вместо ложной K2002.
+                e->text = nm.text;
                 e->span = span_join(span_of(t), span_of(nm));
                 return e;
             }
@@ -1035,6 +1376,37 @@ private:
                     advance();
                     while (check(Tok::Unknown) && !check(Tok::Eof)) advance();
                     return parse_primary();
+                }
+                if (is_phantom(t.type)) {
+                    Span sp = span_of(t);
+                    std::string w = t.text;
+                    advance();
+                    dg_.error("K1017",
+                              "ключевое слово '" + w +
+                                  "' зарезервировано, но пока не реализовано в KINII",
+                              sp)
+                        .hint("зарезервированные слова появятся в будущих фазах языка")
+                        .emit();
+                    // Хвост вроде `foo()` пропускаем, возвращаем фиктивный 0:
+                    // иначе следом сыплются K1001/K1012 (каскад, F-3).
+                    int depth = 0;
+                    while (!check(Tok::Eof)) {
+                        Tok tt = peek().type;
+                        if (depth == 0 && (tt == Tok::Comma || tt == Tok::RParen ||
+                                           tt == Tok::RBracket || tt == Tok::Semi ||
+                                           tt == Tok::RBrace || tt == Tok::Colon))
+                            break;
+                        if (tt == Tok::LParen || tt == Tok::LBracket || tt == Tok::LBrace) depth++;
+                        else if (tt == Tok::RParen || tt == Tok::RBracket || tt == Tok::RBrace) {
+                            if (depth == 0) break;
+                            depth--;
+                        }
+                        advance();
+                    }
+                    auto e = std::make_unique<Expr>(Expr::Num);
+                    e->text = "0";
+                    e->span = sp;
+                    return e;
                 }
                 dg_.error("K1012", "ожидалось выражение (значение), а найдено " + describe(t),
                           span_of(t))

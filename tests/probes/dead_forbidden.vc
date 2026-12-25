@@ -1,0 +1,5 @@
+app_entry {
+    let m: map<string, u32> = ["a": 1];
+    if (false) { print(m.evil()); }
+    print("alive");
+}

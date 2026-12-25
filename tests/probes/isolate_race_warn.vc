@@ -1,0 +1,9 @@
+let shared = 0;
+
+isolate Worker {
+    shared = 5;
+}
+
+app_entry {
+    print(shared);
+}

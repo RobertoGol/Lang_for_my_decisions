@@ -1,0 +1,6 @@
+handler fn on_input(event: ptr) {
+}
+
+app_entry {
+    print(7);
+}

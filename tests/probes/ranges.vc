@@ -1,0 +1,14 @@
+app_entry {
+    let total: i64 = 0;
+    for i in 0..5 {
+        total += i;
+    }
+    print(total);
+    for j in 10..7 {
+        print(999);
+    }
+    for k in 0..=3 {
+        print(k);
+    }
+    print("end");
+}

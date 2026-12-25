@@ -1,0 +1,4 @@
+app_entry {
+    let class = 5;
+    print(class);
+}

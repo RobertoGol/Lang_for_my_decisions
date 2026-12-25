@@ -1,0 +1,5 @@
+app_entry {
+    print("before");
+    sys.exit(4);
+    print("after");
+}

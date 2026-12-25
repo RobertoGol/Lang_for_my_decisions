@@ -1,0 +1,4 @@
+// Позитив T-7.3/G-3: взаимная рекурсия (прототипы codegen до тел).
+fn f(n: u32) -> u32 { if (n == 0) { return 7; } return g(n - 1); }
+fn g(n: u32) -> u32 { return f(n); }
+app_entry { print(f(3)); }

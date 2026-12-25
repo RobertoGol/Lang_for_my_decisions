@@ -1,0 +1,8 @@
+fn maker() -> fn(u32) -> u32 {
+    return fn(x: u32) -> u32 { return x + 5; };
+}
+
+app_entry {
+    let g = maker();
+    print(g(37));
+}

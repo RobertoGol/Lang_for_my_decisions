@@ -1,0 +1,17 @@
+// S-2: roundtrip write→read→append; отсутствующий файл — ok=false, не краш.
+app_entry {
+    let w = sys.fs.write("probe_data.txt", "hello fs");
+    print(w.ok);
+    print(w.err == "");
+    let r = sys.fs.read("probe_data.txt");
+    print(r.ok);
+    print(r.text);
+    print(sys.fs.exists("probe_data.txt"));
+    let a = sys.fs.append("probe_data.txt", "!");
+    print(a.ok);
+    print(sys.fs.read("probe_data.txt").text);
+    let bad = sys.fs.read("no_such_file_xyz.txt");
+    print(bad.ok);
+    print(bad.err != "");
+    print(sys.fs.exists("no_such_file_xyz.txt"));
+}

@@ -1,0 +1,4 @@
+app_entry {
+    let ch: channel<u32> = channel();
+    let ch2 = ch;
+}

@@ -1,0 +1,3 @@
+// Позитив T-11.2: pub fn из импортированного файла — легальна.
+import "priv_fixture.ctos";
+app_entry { print(opened()); }

@@ -1,0 +1,4 @@
+app_entry {
+    fn helper() -> u32 { return 3; }
+    print(helper());
+}

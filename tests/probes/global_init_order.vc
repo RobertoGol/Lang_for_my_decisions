@@ -1,0 +1,10 @@
+let calls: u32 = 0;
+
+fn init() -> u32 { calls = calls + 1; return 41; }
+
+let g = init();
+
+app_entry {
+    print(g + 1);
+    print(calls);
+}

@@ -1,0 +1,7 @@
+app_entry {
+    let c = 1;
+    let f = fn() {
+        c = 2;
+    };
+    f();
+}

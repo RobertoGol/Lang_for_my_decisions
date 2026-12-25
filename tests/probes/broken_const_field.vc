@@ -1,0 +1,7 @@
+// Негатив T-10.3: запись в поле const-структуры (K2004).
+struct P { x: u32; }
+app_entry {
+    const p = P{x: 1};
+    p.x = 2;
+    print(p.x);
+}

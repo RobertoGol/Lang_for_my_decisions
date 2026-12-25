@@ -1,6 +1,6 @@
 // Локальный тест LSP: hover на map-методах («prices.keys» → m.keys() doc).
 // Поднимает kinic lsp, шлёт didOpen + пачку hover, проверяет содержимое.
-// Требует собранного compiler/build/kinic.exe.
+// Запуск: KINIC_PATH=/path/to/kinic node tools/lsp_map_hover_test.js
 const { spawn } = require('child_process');
 
 function frame(body) {
@@ -49,7 +49,9 @@ const msgs = [
 let payload = Buffer.alloc(0);
 for (const m of msgs) payload = Buffer.concat([payload, frame(JSON.stringify(m))]);
 
-const p = spawn('compiler\\build\\kinic.exe', ['lsp'], { windowsHide: true });
+const KINIC = process.env.KINIC_PATH || process.argv[2] ||
+  (process.platform === 'win32' ? 'compiler/build/kinic.exe' : 'compiler/build/kinic');
+const p = spawn(KINIC, ['lsp'], { windowsHide: true });
 p.stdin.end(payload);
 let resp = '';
 p.stdout.on('data', (d) => (resp += d.toString('utf8')));

@@ -1,0 +1,6 @@
+app_entry {
+    let m: map<string, u32> = ["a": 5];
+    print("before");
+    print(m["nope"]);
+    print("after");
+}

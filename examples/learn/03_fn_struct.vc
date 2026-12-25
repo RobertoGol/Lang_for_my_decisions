@@ -1,0 +1,16 @@
+// Урок 03: свои функции, структуры и поля.
+struct Point {
+    x: u32;
+    y: u32;
+}
+
+fn dist2(p: Point) -> u32 {
+    return p.x * p.x + p.y * p.y;
+}
+
+app_entry {
+    let p = Point { x: 3, y: 4 };
+    p.x += 1;
+    print(p.x);
+    print(dist2(p));
+}

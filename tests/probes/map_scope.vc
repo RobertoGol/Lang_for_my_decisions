@@ -1,0 +1,16 @@
+let gm: map<string, u32> = ["x": 9];
+
+fn get() -> list<string> { return gm.keys(); }
+fn put(gm: map<u32, string>) -> u32 { return 0; }
+fn a(m: map<string, u32>) -> u32 { return m["x"]; }
+fn b(m: map<string, string>) -> string { return m["y"]; }
+
+app_entry {
+    let ma: map<string, u32> = ["x": 7];
+    let mb: map<string, string> = ["y": "hi"];
+    let mc: map<u32, string> = [1: "z"];
+    print(a(ma));
+    print(b(mb));
+    print(get()[0]);
+    print(put(mc));
+}

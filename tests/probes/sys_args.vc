@@ -1,0 +1,5 @@
+// S-1: sys.args() без аргументов — пустой список (харнесс запускает без аргументов).
+app_entry {
+    print(len(sys.args()));
+    print(sys.args().len());
+}

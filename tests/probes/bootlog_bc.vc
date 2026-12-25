@@ -1,0 +1,22 @@
+// bootlog-минимум для бэкенда ctos-bc (M-2.3): стадии загрузки —
+// числовые коды (уровень, стадия) и счётчик тиков в LOG_PORT.
+// Эталонная трасса: OP_OUTCELL_V порт 0x3F0050C0, см. docs/ctos-bc-spec.md.
+let tick: u32 = 0;
+
+fn log_stage(level: u32, stage: u32) {
+    tick += 1;
+    print(level);
+    print(stage);
+    print(tick);
+}
+
+app_entry {
+    log_stage(1, 1);
+    log_stage(1, 2);
+    log_stage(2, 3);
+    if (tick == 3) {
+        print(1);
+    } else {
+        print(0);
+    }
+}

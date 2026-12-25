@@ -1,0 +1,8 @@
+// Урок 05: строки — длина, поиск, замена.
+app_entry {
+    let s: string = "  привет, kinic  ";
+    let t: string = s.trim();
+    print(t.len());
+    print(t.contains("kinic"));
+    print(t.replace("kinic", "мир"));
+}
