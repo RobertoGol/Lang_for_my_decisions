@@ -30,7 +30,7 @@ constexpr uint8_t OP_INCELL = 0x50, OP_OUTCELL = 0x51, OP_OUTCELL_V = 0x54;
 constexpr uint8_t OP_SYSCALL = 0x13, OP_INCELL_IND = 0x52, OP_STORE_IND = 0x53;
 constexpr uint32_t kStreamCell = 0x00F00FF0u; // Stream_Emit (VM)
 constexpr uint32_t kEofCell = 0x00F00FF2u;    // File_Eof (VM)
-constexpr uint32_t kListCap = 256;            // ST: ёмкость list<u32> в ячейках
+constexpr uint32_t kListCap = 4096;           // ST: ёмкость list<u32> в ячейках (поднята с 256: журналы/токены)
 // Режимы OP_LOAD (docs/ctos-bc-spec.md §4):
 constexpr uint8_t LM_ADD_IMM = 0x14, LM_ADD_CELL = 0x15, LM_EQ_IMM = 0x16;
 constexpr uint8_t LM_SUB_IMM = 0x17, LM_EQ_CELL = 0x18;

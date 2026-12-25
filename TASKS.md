@@ -576,8 +576,8 @@
 
 # ФАЗА APPS — Портирование CtOs-приложений (MiniOS; каждое = порт + тест)
 
-- [ ] A-1.1 bootlog на KINII: порт с .kt (acceptance: deps M-2)
-- [ ] A-1.2 Трасса bootlog совпадает с эталоном (acceptance: M-3 вектор)
+- [x] A-1.1 bootlog на KINII: порт с .kt (acceptance: deps M-2) — bootstrap/bootlog.vc: полный порт CtOs/boot/bootlog.kt (журнал 256, валидация, 10 стадий, sysinfo, panic-зона) на KINII-S/ctos-bc; кап list-блоков бэкенда поднят 256→4096
+- [x] A-1.2 Трасса bootlog совпадает с эталоном (acceptance: M-3 вектор) — VM: LOG-маркеры порта 26/26 == прогону оригинала (Python codegen MiniOS); векторы M-3 как файлы — в MiniOS, локальная сверка с настоящим ctos_vm.py
 - [ ] A-2.1 apps: порт реестра 31 приложения (acceptance: deps A-1)
 - [ ] A-2.2 Тесты на 3 честных отказа (битая печать, APK без ART, Aquilum) (acceptance: сценарии зелёные)
 - [ ] A-3.1 explorer: порт дерева/корзины/поиска (acceptance: deps A-1)

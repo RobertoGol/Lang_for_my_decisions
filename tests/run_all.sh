@@ -155,8 +155,8 @@ if want "stage1_lexer"; then
     bad "stage1_lexer (ctos-bc: сборка или байты разошлись с эталоном)"
   fi
 fi
-# ST-2.2/ST-2.3/ST-4.4: парсер, кодогенератор и selftest-порт стадии-1 — золотые векторы (VM MiniOS)
-for _p in stage1_parser stage1 stage1_selftest; do
+# ST-2.2/ST-2.3/ST-4.4/A-1: парсер, кодогенератор, selftest и bootlog-порт — золотые векторы (VM MiniOS)
+for _p in stage1_parser stage1 stage1_selftest bootlog_full; do
   if want "$_p"; then
     if "$KINIC" build "bootstrap/${_p}.vc" --backend ctos-bc -o "$WORK/${_p}.ctos" >/dev/null 2>&1 &&
        cmp -s "$WORK/${_p}.ctos" "tests/expected/${_p}.ctos"; then
