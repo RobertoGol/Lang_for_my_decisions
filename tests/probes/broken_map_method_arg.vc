@@ -1,0 +1,5 @@
+// Аргумент метода словаря обязан быть ключом: contains(1) у map<string, _> — K2003 в sema.
+app_entry {
+    let m: map<string, u32> = ["a": 1];
+    print(m.contains(1));
+}

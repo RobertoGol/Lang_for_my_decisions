@@ -1728,6 +1728,33 @@ private:
                                           "try_recv(), close(), size()")
                                     .emit();
                             }
+                        } else if (bt->kind == Type::Map) {
+                            TypePtr kt = bt->elem;
+                            TypePtr vt = bt->val;
+                            auto want_key = [&](size_t ai) {
+                                if (kt && kt->kind != Type::Unknown)
+                                    check_expr_assignable(
+                                        kt.get(), e->kids[ai + 1].get(),
+                                        e->kids[ai + 1]->span);
+                            };
+                            if (meth == "contains" || meth == "remove") {
+                                if (want_args(1, "1 аргумент (ключ)")) want_key(0);
+                            } else if (meth == "keys" || meth == "values" ||
+                                       meth == "size" || meth == "len") {
+                                want_args(0, "0 аргументов");
+                            } else if (meth == "get_or") {
+                                if (want_args(2, "2 аргумента (ключ, значение по умолчанию)")) {
+                                    want_key(0);
+                                    if (vt && vt->kind != Type::Unknown)
+                                        check_expr_assignable(
+                                            vt.get(), e->kids[2].get(),
+                                            e->kids[2]->span);
+                                }
+                            } else {
+                                dg_.error("K3001", "у словаря нет метода '" + meth + "'", callee->span)
+                                    .hint("у map<K, V> есть: contains(k), remove(k), keys(), values(), size(), get_or(k, def)")
+                                    .emit();
+                            }
                         } else if (bt->kind == Type::Struct &&
                                    (meth == "len" || meth == "contains" ||
                                     meth == "starts_with" || meth == "ends_with" ||

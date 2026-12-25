@@ -7,6 +7,6 @@
 // релизе (см. CONTRIBUTING.md).
 namespace kinii {
 
-inline constexpr const char* kKiniiVersion = "0.1.0";
+inline constexpr const char* kKiniiVersion = "1.0.0";
 
 } // namespace kinii

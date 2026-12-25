@@ -1,6 +1,16 @@
 # История изменений KINII
 
-Собрано из `git log` (тегов релизов пока нет). Новые записи — сверху.
+Собрано из `git log`. Новые записи — сверху.
+
+## 1.0.0 — 2026-12-25
+
+Первый релиз языка KINII и компилятора kinic.
+
+- Компилятор: лексер/парсер/семантика/оптимизатор, LSP, CLI (run/test/fmt/project.kinii, коды выхода 0/1/2/3)
+- Язык: списки/словари/структуры/enum, лямбды как значения, каналы, строки и stdlib, знаковые типы и char
+- Бэкенды: C++ (hosted + freestanding Win/Linux), ctos-bc (.ctos v1.1), KINII-S и stage-1 bootstrap-цепочка
+- Документация: SPEC, README, GLOSSARY, CONTRIBUTING, learn-сниппеты с тестами
+- Повторный аудит без открытых P0 (AUDIT_KINII.md §12); харнесс 155/0, CI linux+windows
 
 - 2026-12-25 — A-1.1/A-1.2: полный порт bootlog на KINII-S + кап list-блоков 4096
 - 2026-12-25 — ST-4.4: порт stage1_selftest MiniOS на KINII-S целиком (фаза ST закрыта)

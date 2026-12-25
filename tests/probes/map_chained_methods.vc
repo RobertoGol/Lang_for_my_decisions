@@ -1,0 +1,11 @@
+// Методы словаря на результате вызова (L-7): contains/size/len/remove —
+// без сохранения в переменную (keys/values/get_or так не работают — K3001).
+fn gm() -> map<string, u32> { return ["a": 1, "b": 2]; }
+app_entry {
+    print(gm().contains("a"));
+    print(gm().contains("z"));
+    print(gm().size());
+    print(gm().len());
+    print(len(gm()));
+    print(gm().remove("a"));
+}
