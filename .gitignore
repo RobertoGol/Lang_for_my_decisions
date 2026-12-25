@@ -13,3 +13,4 @@ examples/*.exe
 # Файловые пробы stdlib пишут рядом с собой
 probe_data.txt
 demo_data.txt
+*.vsix

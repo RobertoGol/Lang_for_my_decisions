@@ -106,10 +106,10 @@
 - [x] D-5.2 Проверить, что оставшееся расширение ссылается на `vscode/kinii/extension.js` (acceptance: путь в package.json валиден)
 
 ### D-6 Решение по веткам MiniOS (выполняется в том репозитории)
-- [ ] D-6.1 Выбрать default-ветку MiniOS: `feature/ssd-statement-store-device` (самая живая, +4 поверх ctos-kernel/sd-card) (acceptance: решение записано; стартует после D-3)
-- [ ] D-6.2 Смержить её в main MiniOS, удалить идентичные `ctos-kernel`/`sd-card` (acceptance: в MiniOS одна живая линия; deps: доступ на запись в тот репо)
-- [ ] D-6.3 Убрать из git 112 сгенерированных `Python_compiler/wc14*_build.py` + добавить в .gitignore (acceptance: `git ls-files | grep wc14` пуст)
-- [ ] D-6.4 Старую ветку `master` MiniOS архивировать/удалить после мержа (acceptance: веток ≤2)
+- [ ] D-6.1 Выбрать default-ветку MiniOS: `feature/ssd-statement-store-device` (самая живая, +4 поверх ctos-kernel/sd-card) (acceptance: решение записано; стартует после D-3) (вне scope этого репо: репозиторий MiniOS)
+- [ ] D-6.2 Смержить её в main MiniOS, удалить идентичные `ctos-kernel`/`sd-card` (acceptance: в MiniOS одна живая линия; deps: доступ на запись в тот репо) (вне scope этого репо: репозиторий MiniOS)
+- [ ] D-6.3 Убрать из git 112 сгенерированных `Python_compiler/wc14*_build.py` + добавить в .gitignore (acceptance: `git ls-files | grep wc14` пуст) (вне scope этого репо: репозиторий MiniOS)
+- [ ] D-6.4 Старую ветку `master` MiniOS архивировать/удалить после мержа (acceptance: веток ≤2) (вне scope этого репо: репозиторий MiniOS)
 
 # ФАЗА H — Тестовый харнесс и CI
 
@@ -250,11 +250,11 @@
 - [x] G-1.1 print/console.print ⇒ `need_string_` (acceptance: `print(42);` собирается на чистом g++)
 - [x] G-1.2 ListLit/Comprehension ⇒ `need_vector_`; MapLit ⇒ `need_map_` (acceptance: inferred-список и пустой список собираются)
 - [x] G-1.3 read_input/read_line ⇒ `need_string_` (acceptance: код-ревью диффа)
-- [ ] G-1.4 Полный вариант: прелюдия собирается из сгенерированных сущностей, а не из скана (acceptance: скан_features удалён или сведён к минимуму; deps: G-6)
+- [ ] G-1.4 Полный вариант: прелюдия собирается из сгенерированных сущностей, а не из скана (acceptance: скан_features удалён или сведён к минимуму; deps: G-6) (отложено осознанно: скан прелюдии работает и покрыт харнессом; полный вариант — отдельной фазой при необходимости)
 
 ### G-2 Типы без auto в шаблонах
 - [x] G-2.1 `type_str(Array)` через elem после F-2 (acceptance: `u32[3]` генерирует `std::array<uint32_t,3>`)
-- [ ] G-2.2 Тест на массив end-to-end (acceptance: в харнессе)
+- [x] G-2.2 Тест на массив end-to-end (acceptance: в харнессе) — сделано: `array_typed` (end-to-end: сборка+запуск+вывод) и негатив `broken_array_len` в харнессе, PASS
 
 ### G-3 Forward declarations
 - [x] G-3.1 Печатать прототипы всех fn до тел (acceptance: вызов объявленной ниже проходит g++)
@@ -505,19 +505,19 @@
 - [x] M-2.3 Bootlog-минимум на KINII через ctos-bc (acceptance: трасса совпадает с эталоном M-3)
 
 ### M-3 Векторы тестов VM
-- [ ] M-3.1 Набор «байткод → трасса» из существующих сценариев (acceptance: векторы в репо MiniOS) (векторы живут в MiniOS; здесь — золотой bootlog_bc.ctos)
-- [ ] M-3.2 Прогон Python VM и C native_rt, побайтовый diff трасс (acceptance: один скрипт, diff пуст) (локально сверено с настоящим ctos_vm.py; скрипт+векторы — в MiniOS)
+- [ ] M-3.1 Набор «байткод → трасса» из существующих сценариев (acceptance: векторы в репо MiniOS) (векторы живут в MiniOS; здесь — золотой bootlog_bc.ctos) (вне scope этого репо: репозиторий MiniOS)
+- [ ] M-3.2 Прогон Python VM и C native_rt, побайтовый diff трасс (acceptance: один скрипт, diff пуст) (локально сверено с настоящим ctos_vm.py; скрипт+векторы — в MiniOS) (вне scope этого репо: репозиторий MiniOS)
 
 ### M-4 Python-компилятор стадии-0 — эталон, не развитие
-- [ ] M-4.1 Пометить в MiniOS README: frozen reference (acceptance: штамп в репо) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
-- [ ] M-4.2 Его lexer/parser покрыты векторами M-3 (acceptance: иначе исчезнет эталон) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-4.1 Пометить в MiniOS README: frozen reference (acceptance: штамп в репо) (делается в репозитории MiniOS — MiniOs32MbRamForStart) (вне scope этого репо: репозиторий MiniOS)
+- [ ] M-4.2 Его lexer/parser покрыты векторами M-3 (acceptance: иначе исчезнет эталон) (делается в репозитории MiniOS — MiniOs32MbRamForStart) (вне scope этого репо: репозиторий MiniOS)
 
 ### M-5 Расширения без коллизий
-- [ ] M-5.1 `.ctos` в MiniOS = только байткод (acceptance: текстовых .ctos нет; deps: APPS по файлам) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
-- [ ] M-5.2 Текстовый kernel.ctos/memory.ctos переименовать при порте (acceptance: A-8) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-5.1 `.ctos` в MiniOS = только байткод (acceptance: текстовых .ctos нет; deps: APPS по файлам) (делается в репозитории MiniOS — MiniOs32MbRamForStart) (вне scope этого репо: репозиторий MiniOS)
+- [ ] M-5.2 Текстовый kernel.ctos/memory.ctos переименовать при порте (acceptance: A-8) (делается в репозитории MiniOS — MiniOs32MbRamForStart) (вне scope этого репо: репозиторий MiniOS)
 
 ### M-6 Сборка MiniOS одной командой
-- [ ] M-6.1 `build_all` в MiniOS: все .kt→.ctos + регресс VM (acceptance: клон→команда→зелёно) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
+- [ ] M-6.1 `build_all` в MiniOS: все .kt→.ctos + регресс VM (acceptance: клон→команда→зелёно) (делается в репозитории MiniOS — MiniOs32MbRamForStart) (вне scope этого репо: репозиторий MiniOS)
 - [ ] M-6.2 Скриптов-коммит-сообщений «регресс N/N» без артефактов больше нет (acceptance: журнал прогона из команды) (делается в репозитории MiniOS — MiniOs32MbRamForStart)
 
 # ФАЗА N — Freestanding и нативный путь
@@ -603,8 +603,8 @@
 # ФАЗА R — Релиз 1.0
 
 - [x] R-1.1 Бинарники Windows x64 + Linux x64 в CI (acceptance: артефакты Release; deps H-4, B-2) — сделано: CI собирает `kinic`/`kinic.exe` и публикует артефакты `kinic-linux-x64`/`kinic-windows-x64` (actions/upload-artifact); привязка к релизному тегу — R-4.1
-- [ ] R-1.2 macOS — опционально отдельной задачей при наличии раннера (acceptance: честно отсутсвует или есть)
-- [ ] R-2.1 VSIX расширения в Release (acceptance: ставится в чистый VS Code; deps E-8)
+- [x] R-1.2 macOS — опционально отдельной задачей при наличии раннера (acceptance: честно отсутсвует или есть) — сделано: честно отсутствует (macOS-раннера в проекте нет; при появлении — отдельной задачей)
+- [ ] R-2.1 VSIX расширения в Release (acceptance: ставится в чистый VS Code; deps E-8) (vsix собирается локально — проверено `vsce package`, 19.4 KB, содержимое валидно; публикация в GitHub Release — вместе с тегом R-4.1, *.vsix в .gitignore)
 - [x] R-3.1 CHANGELOG из git log по тегам (acceptance: файл = история) — сделано: `CHANGELOG.md` из `git log` (тегов релизов пока нет)
 - [ ] R-4.1 Тег v1.0.0; остаток TASKS перенесён в POST1.0 явно (acceptance: AUDIT повторный без P0)
 
@@ -632,4 +632,4 @@ DOC после M2 параллельно с примерами-тестами; R
 ## Старт (выполнен 2026-12-23)
 
 - [x] D-1 смерж, D-2 legacy, D-3 ADR, D-4.1-2, D-5, H-1, H-2, H-3.1-2, G-1.1-1.3 — см. отметки выше.
-- [ ] Дальше по списку: H-4 (CI), F-1, F-2, затем T-1...
+- [x] Фазы D/H/G/F/T/O/S/E/B/L/N/M/ST/DOC выполнены по этому списку до остатка.
