@@ -57,6 +57,18 @@ static TypeP type_expr_of(const TypePtr& t) {
     }
 }
 
+// L-12: есть ли канал внутри (вложенно) в типе.
+static bool contains_channel_deep(const Type* t) {
+    if (!t) return false;
+    if (t->kind == Type::Channel) return true;
+    if (t->kind == Type::List || t->kind == Type::Array)
+        return contains_channel_deep(t->elem.get());
+    if (t->kind == Type::Map)
+        return contains_channel_deep(t->elem.get()) ||
+               contains_channel_deep(t->val.get());
+    return false;
+}
+
 Symbol* Scope::find(const std::string& name) {
     Scope* s = this;
     while (s) {
@@ -512,14 +524,18 @@ private:
             // L-5/L-12: захват канала в лямбду — снимок по значению копирует
             // канал, а он некопируем: честная K2003 (глобалы не захватываются).
             if (lambda_boundary_ > 0 && ls->type &&
-                ls->type->kind == Type::Channel &&
-                !symbol_is_global(ls, name)) {
-                dg_.error("K2003",
-                          "канал '" + name +
-                              "' нельзя захватить в лямбду: захват — снимок по значению, а канал копировать нельзя",
-                          sp)
-                    .hint("передайте канал параметром лямбды или сделайте его глобальным")
-                    .emit();
+                ls->type->kind == Type::Channel) {
+                int cidx = -1;
+                for (int i = (int)scopes_.size() - 1; i >= 0; --i)
+                    if (scopes_[i]->syms.count(name)) { cidx = i; break; }
+                if (cidx >= 0 && cidx < lambda_boundary_) {
+                    dg_.error("K2003",
+                              "канал '" + name +
+                                  "' нельзя захватить в лямбду: захват — снимок по значению, а канал копировать нельзя",
+                              sp)
+                        .hint("передайте канал параметром лямбды или сделайте его глобальным")
+                        .emit();
+                }
             }
             check_race(ls, name, sp, symbol_is_global(ls, name)); // L-12
             return;
@@ -1062,6 +1078,18 @@ private:
                     ps.kind = Symbol::Param;
                     ps.name = pr.name;
                     ps.type = resolve_type(pr.type.get());
+                    // L-12: контейнер с каналом параметром не бывает —
+                    // параметры-контейнеры передаются по значению (копия).
+                    if (ps.type && ps.type->kind != Type::Channel &&
+                        contains_channel_deep(ps.type.get())) {
+                        dg_.error("K2003",
+                                  "параметр '" + pr.name + "' типа '" +
+                                      type_to_text(ps.type.get()) +
+                                      "': контейнер с каналом передаётся по значению и копируется, а канал копировать нельзя",
+                                  pr.span)
+                            .hint("каналы передаются параметрами напрямую, не в контейнерах")
+                            .emit();
+                    }
                     ps.file = fid_;
                     ps.span = pr.span;
                     declare(ps);
@@ -2138,7 +2166,17 @@ private:
                     walk_expr(e->kids[2].get());                        // условие
                     check_bool_condition(e->kids[2].get(), "условие comprehension");
                 }
+                const bool elem_is_channel =
+                    !e->kids.empty() &&
+                    expr_type_of(e->kids[0].get())->kind == Type::Channel;
                 pop_scope();
+                if (elem_is_channel) {
+                    dg_.error("K2003",
+                              "comprehension не может собирать каналы в список: элементы копируются, а каналы — нет",
+                              e->kids[0]->span)
+                        .hint("каналы живут в переменных и передаются параметрами функций")
+                        .emit();
+                }
                 break;
             }
             case Expr::Binary: {

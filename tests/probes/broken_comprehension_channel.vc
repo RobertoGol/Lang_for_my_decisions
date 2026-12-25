@@ -1,0 +1,6 @@
+// Comprehension с каналом в результате копирует элементы в список — нельзя (K2003).
+app_entry {
+    let cs: list<channel<u32>> = [];
+    let ds = [c for c in cs];
+    print(ds.len());
+}

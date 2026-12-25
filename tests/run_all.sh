@@ -124,6 +124,8 @@ diag_expect broken_channel_in_map K2003 1
 diag_expect broken_print_list K3001 1
 diag_expect broken_lambda_channel_capture K2003 1
 diag_expect broken_string_plus_list K3001 1
+diag_expect broken_comprehension_channel K2003 1
+diag_expect broken_channel_param_container K2003 1
 diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1

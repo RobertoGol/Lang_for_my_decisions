@@ -1,0 +1,6 @@
+// Параметр-контейнер с каналом передаётся по значению и копируется — нельзя (K2003).
+fn f(cs: list<channel<u32>>) -> u32 { return cs.len(); }
+app_entry {
+    let cs: list<channel<u32>> = [];
+    print(f(cs));
+}
