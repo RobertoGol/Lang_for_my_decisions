@@ -790,6 +790,16 @@ inline string join_strings(const vector<T>& v, const string& sep) {
 }
 )RT";
         }
+        if (need_map_) {
+            // L-7: contains() на результате вызова с map-базой идёт через
+            // общий S-3-диспетчер kn::contains — overload для unordered_map.
+            os_ << R"RT(
+template <class K, class V>
+inline bool contains(const std::unordered_map<K, V>& m, const K& k) {
+    return m.count(k) > 0;
+}
+)RT";
+        }
         os_ << R"RT(
 // print печатает аргументы подряд и переводит строку (как всегда).
 template <class... A>
@@ -1245,6 +1255,14 @@ inline kn__FsResult fs_append(const std::string& path, const std::string& text) 
 inline bool fs_exists(const std::string& path) {
     std::error_code ec;
     return std::filesystem::exists(std::filesystem::path(path), ec);
+}
+)RT";
+    }
+    if (need_map_) {
+        // L-7: contains() на map-базе (результат вызова) — общий kn::contains.
+        rt += R"RT(template <class K, class V>
+inline bool contains(const std::unordered_map<K, V>& m, const K& k) {
+    return m.count(k) > 0;
 }
 )RT";
     }
@@ -1791,6 +1809,31 @@ std::string CodeGen::gen_expr(const Expr* e) {
                     if (meth == "join") {
                         if (!mwant(1)) return "0";
                         return "kn::join_strings(" + mbase + ", " + margs[0] + ")";
+                    }
+                    // Методы словаря на выражении (на переменной их разбирает
+                    // блок map_vars_ выше — там есть типы K/V): size/remove
+                    // типам не нужны; keys/values/get_or — нужны, честно K3001.
+                    if (meth == "size") {
+                        if (!mwant(0)) return "0";
+                        return "(" + mbase + ").size()";
+                    }
+                    if (meth == "remove") {
+                        if (!mwant(1)) return "0";
+                        return "(" + mbase + ").erase(" + margs[0] + ")";
+                    }
+                    if (meth == "keys" || meth == "values" ||
+                        meth == "get_or") {
+                        saw_error_ = true;
+                        dg_.error("K3001",
+                                  "метод '" + meth +
+                                      "' на результате вызова недоступен",
+                                  callee->span)
+                            .hint("типы K/V кодогенератор берёт из объявления "
+                                  "переменной: сохраните результат — "
+                                  "let mm = вызов(); mm." +
+                                  meth + "(...)")
+                            .emit();
+                        return "0";
                     }
                 }
                 // Системные вызовы с точкой: console.print(...), sys.exit(...) и т.п.

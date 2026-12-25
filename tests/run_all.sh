@@ -118,6 +118,7 @@ diag_expect broken_string_size_prop K2007 1
 diag_expect broken_map_bad_prop K2007 1
 diag_expect broken_bare_method_len K2007 1
 diag_expect broken_chained_size_prop K2007 1
+diag_expect broken_map_method_arg K2003 1
 diag_expect broken_lambda_selfref K2025 1
 diag_expect broken_channel_type K2003 1
 diag_expect broken_channel_copy K2003 1
@@ -234,6 +235,7 @@ build_expect() { # файл код
 build_expect two_entries K3002
 build_expect no_entry K4005
 build_expect dead_forbidden K3001
+build_expect chained_keys_reject K3001
 
 # O-2: мёртвый let определяется СВОЕЙ областью, а не файлом целиком
 if want opt_dead_scope; then
