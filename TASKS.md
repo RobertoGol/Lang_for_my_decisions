@@ -79,7 +79,7 @@
 - [x] D-1.1 `git merge origin/KINII-v2.0` в рабочую ветку (acceptance: fast-forward до `3541cc5`)
 - [x] D-1.2 Пересобрать kinic из смерженного дерева (acceptance: `g++ -std=c++20 compiler/src/*.cpp` без error)
 - [x] D-1.3 Проба K2004: `const C=1; C=2;` → ошибка записи в константу (acceptance: `error[K2004]` на рабочей ветке)
-- [ ] D-1.4 После мержа рабочей ветки в `master` на GitHub: удалить ветку `KINII-v2.0` (acceptance: ветки нет на remote; выполняется при мерже PR, не в песочнице) (ветки KINII-v2.0 на origin больше нет — удалена; остался только мерж рабочей ветки в master на GitHub)
+- [x] D-1.4 После мержа рабочей ветки в `master` на GitHub: удалить ветку `KINII-v2.0` (acceptance: ветки нет на remote; выполняется при мерже PR, не в песочнице) — сделано: PR #1 смержен в master (4757371); ветка KINII-v2.0 была предком master (3541cc5), удалена с origin
 
 ### D-2 Заморозить мёртвый слой VOID v2.0 в legacy/
 - [x] D-2.1 Создать `legacy/void-v2/` (acceptance: папка в git)
